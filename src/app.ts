@@ -137,8 +137,13 @@ export async function startApp(): Promise<void> {
   // --- field loading ----------------------------------------------------
   const fieldCache = new FieldCache();
   let field: VectorField | null = null;
-  /** True while the map is moving: the screen-space trails would smear. */
-  let mapMoving = false;
+  /**
+   * Timestamp of the last map movement. The screen-space trails smear while
+   * the globe moves, so animation is skipped for a short window after any
+   * move event (a timestamp, not a flag: MapLibre can fire `move` without a
+   * matching `moveend`, which would leave a flag stuck).
+   */
+  let lastMapMove = 0;
   let fieldTexture: WebGLTexture | null = null;
   let rebuildTimer: number | undefined;
   let requestId = 0;
@@ -334,13 +339,13 @@ export async function startApp(): Promise<void> {
     // smear stale streaks across the new view (the "smudging" artifact), so
     // the animation freezes during movement and clears once it settles.
     map.on('movestart', () => {
-      mapMoving = true;
+      lastMapMove = performance.now();
     });
     map.on('move', () => {
-      mapMoving = true;
+      lastMapMove = performance.now();
     });
     map.on('moveend', () => {
-      mapMoving = false;
+      lastMapMove = 0;
       // Drop the stale screen-space trails; particles respawn in the new view.
       renderer.clear();
       const bbox = currentViewport();
@@ -371,7 +376,9 @@ export async function startApp(): Promise<void> {
     last = now;
     requestAnimationFrame(frame);
     const uniforms = fieldUniforms();
-    if (settings.paused || mapMoving || !uniforms || !fieldTexture) return;
+    // 120 ms grace after the last move event so the final frame settles.
+    const moving = lastMapMove !== 0 && now - lastMapMove < 120;
+    if (settings.paused || moving || !uniforms || !fieldTexture) return;
     const j = currentJacobian();
     if (!j) return;
     simulation.step({
