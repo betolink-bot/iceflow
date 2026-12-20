@@ -49,7 +49,9 @@ export const GREENLAND_RGI05A: RegionDescriptor = {
   id: 'RGI05A',
   name: 'Greenland (RGI05A)',
   center: { lon: -42, lat: 72 },
-  zoom: 4.5,
+  // Close enough that the globe fills the viewport (Earth Nullschool style)
+  // while the whole Greenland mosaic stays within a few overview levels.
+  zoom: 1.6,
 };
 
 export const ITSLIVE_GREENLAND: DatasetDescriptor = {

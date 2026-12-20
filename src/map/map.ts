@@ -262,6 +262,11 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
       attributionControl: false,
       interactive: true,
     });
+    // 3D globe like Earth Nullschool / Windy. MapLibre v5 exposes this as
+    // setProjection (not a constructor option). The particle layer is a 2D
+    // overlay; the Jacobian is fit from real project/unproject samples of
+    // the globe transform and degrades gracefully near the horizon.
+    map.setProjection({ type: 'globe' });
     return await new Promise((resolve) => {
       let settled = false;
       const done = (result: { map: import('maplibre-gl').Map; mod: typeof import('maplibre-gl') } | null) => {
@@ -293,12 +298,21 @@ export function mapJacobian(
   const t = map.transform;
   const width = map.getCanvas().clientWidth;
   const height = map.getCanvas().clientHeight;
+  // With globe projection MapLibre's transform may still report Mercator
+  // coordinates; prefer the public project/unproject pair when available so
+  // the Jacobian is fit against the projection actually drawn on screen.
+  const hasPublic =
+    typeof map.project === 'function' && typeof map.unproject === 'function';
   const unproject = (p: ScreenPoint) => {
-    const ll = t.screenPointToLocation(new PointCtor(p.x, p.y));
+    const ll = hasPublic
+      ? map.unproject(new PointCtor(p.x, p.y))
+      : t.screenPointToLocation(new PointCtor(p.x, p.y));
     return { lon: ll.lng, lat: ll.lat };
   };
   const project = (p: { lon: number; lat: number }) => {
-    const sp = t.locationToScreenPoint(new LngLatCtor(p.lon, p.lat));
+    const sp = hasPublic
+      ? map.project(new LngLatCtor(p.lon, p.lat))
+      : t.locationToScreenPoint(new LngLatCtor(p.lon, p.lat));
     return { x: sp.x, y: sp.y };
   };
   return buildJacobian(unproject, project, width, height);
