@@ -166,11 +166,13 @@ export class TrailRenderer {
     this.drawFullscreenQuad(this.fadeProgram);
 
     // 2. draw particles into the same write buffer.
-    // MAX blending, not additive: trails of overlapping particles keep the
-    // brightest speed hue instead of summing RGB to white. Alpha still takes
-    // the max so the trail's coverage accumulates normally.
+    // Separate blending: RGB uses "over" (premultiplied), so a texel's color
+    // converges to the hue of the particles crossing it and can never exceed
+    // it (additive eventually saturates to white); alpha stays additive so
+    // coverage accumulates and the trail reads as a continuous streak.
     gl.enable(gl.BLEND);
-    gl.blendEquation(gl.MAX);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE);
     gl.useProgram(this.drawProgram);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, args.stateTexture);
