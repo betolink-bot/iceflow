@@ -602,6 +602,16 @@ export async function startApp(): Promise<void> {
     if (settings.paused || moving || !uniforms || !primary) return;
     const j = currentJacobian(primary.crs);
     if (!j) return;
+    // Particle size adapts to the view so the velocity field stays visible at
+    // every zoom: the globe's on-screen area scales roughly with the square of
+    // the projected sphere radius (a function of zoom), and the same particle
+    // budget spread over a bigger screen needs bigger dots to read as a field.
+    // Bounded to [1.5, 6] px so it is neither invisible nor a blob.
+    const dotAreaPx = Math.pow(
+      Math.min(1, Math.max(0, (map ? map.getZoom() : view.zoom) / 12)),
+      2,
+    );
+    const pointSize = Math.min(6, Math.max(1.5, 1.5 + 4.5 * dotAreaPx));
     gl.getError(); // drain
     simulation.step({
       field: uniforms,
@@ -628,7 +638,7 @@ export async function startApp(): Promise<void> {
       speed: speedScale(),
       // Retention per second: frame-rate independent trail decay.
       fade: Math.pow(settings.trailLength, dt),
-      pointSize: 1.75,
+      pointSize,
       // GLOBE path when available; the affine uniforms above stay as the
       // documented fallback for transforms without projection data.
       globe: proj
