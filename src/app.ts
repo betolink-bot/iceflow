@@ -391,7 +391,11 @@ export async function startApp(): Promise<void> {
   };
 
   const applyLoaded = (next: LoadedRegion[]) => {
-    for (const r of loaded) disposeRegion(r);
+    // Only dispose regions that are not part of the new set: the staged
+    // publish re-applies a list that already contains earlier regions, and
+    // disposing those would delete textures still in use.
+    const keep = new Set(next);
+    for (const r of loaded) if (!keep.has(r)) disposeRegion(r);
     loaded = next;
     primary = loaded[0] ?? null;
     loadedExtents = loaded.map((r) => r.extent);
