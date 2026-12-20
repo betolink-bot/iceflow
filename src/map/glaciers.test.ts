@@ -1,0 +1,136 @@
+/**
+ * Glacier data tests.
+ *
+ * The loader is tested against a tiny inline fixture (not the real 0.9 MB
+ * file). One extra suite checks the committed Greenland file: it parses, its
+ * outlines are valid polygons, it respects the label limit, and it stays
+ * within the size budget.
+ */
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  GLACIER_FILE_BUDGET_BYTES,
+  GLACIER_LABEL_LIMIT,
+  GLACIER_REGIONS,
+  loadGlacierCollection,
+  parseGlacierCollection,
+} from './glaciers';
+
+/** Two outlines, one labelled; the smallest valid shape. */
+const FIXTURE = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      properties: { id: 'G001', name: 'TEST GL.', area: 12.5, label: 'TEST GL.' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[[-50, 70], [-49, 70], [-49, 71], [-50, 70]]],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { id: 'G002', area: 3 },
+      geometry: {
+        type: 'MultiPolygon',
+        coordinates: [[[[-51, 69], [-50, 69], [-50, 70], [-51, 69]]]],
+      },
+    },
+  ],
+};
+
+function fakeFetch(body: unknown, status = 200): typeof fetch {
+  return (async () =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+}
+
+describe('parseGlacierCollection', () => {
+  it('accepts a valid collection and keeps polygon geometry', () => {
+    const parsed = parseGlacierCollection(FIXTURE);
+    expect(parsed.features).toHaveLength(2);
+    expect(parsed.features[0]!.properties).toEqual({ id: 'G001', name: 'TEST GL.', area: 12.5, label: 'TEST GL.' });
+    expect(parsed.features[1]!.properties).toEqual({ id: 'G002', area: 3 });
+    expect(parsed.features[1]!.geometry.type).toBe('MultiPolygon');
+  });
+
+  it('rejects non-collections', () => {
+    expect(() => parseGlacierCollection(null)).toThrow(/not an object/);
+    expect(() => parseGlacierCollection({ type: 'Feature' })).toThrow(/FeatureCollection/);
+  });
+
+  it('rejects features with a missing id or area', () => {
+    const bad = { ...FIXTURE, features: [{ ...FIXTURE.features[1], properties: { area: 3 } }] };
+    expect(() => parseGlacierCollection(bad)).toThrow(/id \(string\) and area \(number\)/);
+  });
+
+  it('rejects non-polygonal geometry', () => {
+    const bad = {
+      ...FIXTURE,
+      features: [
+        {
+          ...FIXTURE.features[0],
+          geometry: { type: 'LineString', coordinates: [[-50, 70], [-49, 71]] },
+        },
+      ],
+    };
+    expect(() => parseGlacierCollection(bad)).toThrow(/Polygon or MultiPolygon/);
+  });
+});
+
+describe('loadGlacierCollection', () => {
+  const region = GLACIER_REGIONS[0]!;
+
+  it('fetches the region file under the app base URL', async () => {
+    let requested = '';
+    const fetchImpl = (async (url: string) => {
+      requested = url;
+      return new Response(JSON.stringify(FIXTURE), { status: 200 });
+    }) as unknown as typeof fetch;
+    const collection = await loadGlacierCollection(region, '/base/', fetchImpl);
+    expect(requested).toBe(`/base/glaciers/${region.file}`);
+    expect(collection.features).toHaveLength(2);
+  });
+
+  it('throws a readable error on HTTP failure', async () => {
+    await expect(loadGlacierCollection(region, '/', fakeFetch({}, 404))).rejects.toThrow(/HTTP 404/);
+  });
+});
+
+describe('committed Greenland glacier file', () => {
+  const region = GLACIER_REGIONS.find((r) => r.id === 'greenland')!;
+  const path = join(__dirname, '..', '..', 'public', 'glaciers', region.file);
+  const text = readFileSync(path, 'utf8');
+
+  it('is within the 3 MB budget', () => {
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(GLACIER_FILE_BUDGET_BYTES);
+  });
+
+  it('parses and has valid outlines', () => {
+    const collection = parseGlacierCollection(JSON.parse(text));
+    expect(collection.features.length).toBeGreaterThan(1000);
+    for (const f of collection.features) {
+      const rings = f.geometry.type === 'Polygon' ? f.geometry.coordinates : f.geometry.coordinates.flat();
+      for (const ring of rings) {
+        expect(ring.length).toBeGreaterThanOrEqual(4);
+        // Closed ring, finite coordinates, inside the prepared bbox.
+        expect(ring[0]).toEqual(ring[ring.length - 1]);
+        for (const [lon, lat] of ring) {
+          expect(Number.isFinite(lon) && Number.isFinite(lat)).toBe(true);
+          expect(lon!).toBeGreaterThanOrEqual(region.bbox.minLon - 0.5);
+          expect(lon!).toBeLessThanOrEqual(region.bbox.maxLon + 0.5);
+          expect(lat!).toBeGreaterThanOrEqual(region.bbox.minLat - 0.5);
+          expect(lat!).toBeLessThanOrEqual(region.bbox.maxLat + 0.5);
+        }
+      }
+    }
+  });
+
+  it('carries at most GLACIER_LABEL_LIMIT labels', () => {
+    const collection = parseGlacierCollection(JSON.parse(text));
+    expect(collection.features.filter((f) => f.properties.label).length).toBeLessThanOrEqual(
+      GLACIER_LABEL_LIMIT,
+    );
+  });
+});

@@ -42,8 +42,11 @@ src/
   map/
     map.ts                MapLibre setup, viewport -> RP bounds, Jacobian
     globe.ts              MapLibre globe projection data -> shader uniforms
+    glaciers.ts           layer definitions, glacier GeoJSON types + loader
+    graticule.ts          meridian-only graticule geometry
+    layers.ts             layer visibility state + localStorage persistence
   ui/
-    controls.ts           DOM controls, status line, legend
+    controls.ts           DOM controls, status line, legend, Layers checkboxes
     styles.css
 ```
 
@@ -124,15 +127,53 @@ reads `map.transform.getProjectionDataForCustomLayer(true)` and forwards
 recipe (`projectToSphere` + `interpolateProjection`). Particles near the horizon
 or behind the globe are culled by the clipping plane.
 
-Trails are screen space: they are cleared whenever the map moves, and the
-projection is recomputed from the live transform every frame. If a transform
-does not expose projection data (old MapLibre, no globe), the app falls back to
-the affine draw path (`clip = J' * rp + b` with `J = d(screen px) / d(RP m)`), so
-particles stay aligned instead of being drawn with a stale globe matrix.
+Trails are screen space: they are not accumulated while the map moves. The
+particles keep moving instead of freezing: while the globe is dragged or zoomed
+the simulation and draw passes run every frame through the live matrix, but the
+trail fade is 0, so each frame shows only the current particle positions and
+nothing smears. On `moveend` accumulation resumes with the user's trail length
+and the particles stay where they are (no respawn). The projection is recomputed
+from the live transform every frame. If a transform does not expose projection
+data (old MapLibre, no globe), the app falls back to the affine draw path
+(`clip = J' * rp + b` with `J = d(screen px) / d(RP m)`), so particles stay
+aligned instead of being drawn with a stale globe matrix.
 
 Particles spawn only where the field mask is 1 (rejection sampling). A particle
 that leaves valid data is killed and respawned from the current mask, so trails
-never smear across NoData regions.
+never smear across NoData regions. At the field boundary the draw shader fades
+segments out over the last 3% of the field in field UV space
+(`smoothstep(0, 0.03, distance-to-edge)`), so the rectangular bbox does not show
+as a hard rim around the data.
+
+### Base layers
+
+Three bundled context layers sit under the particles, each toggled from the
+Layers section of the panel and persisted per layer in localStorage
+(`iceflow.layer.<id>`):
+
+- **Land outline** (default on): the 110m countries, bundled as TopoJSON.
+- **Graticule** (default off): meridians every 30 degrees only. Parallels read
+  as rings around the pole on a globe, which is the artifact this avoids.
+- **Glacier outlines + names** (default off): prepared GLIMS outlines for
+  Greenland (see below), drawn as thin lines with at most 20 name labels in a
+  MapLibre symbol layer.
+
+Glacier data is prepared offline by `scripts/prepare-glaciers.ts` and committed;
+the app only loads the prepared file. The script reads the GLIMS inventory from
+Google Earth Engine (a service account key at `GEE_KEY_FILE` or
+`/srv/hermes/.config/gee/service-account.json`; the NSIDC RGI download needs an
+Earthdata token and is not used), keeps features of at least 5 km², simplifies
+rings with Douglas-Peucker at a 1.5 km tolerance, drops rings below 0.5 km²,
+rounds coordinates to 4 decimals and writes minified GeoJSON. The committed
+Greenland file is **933,800 bytes (0.93 MB)** for 3,154 outlines and 20 labels,
+well under the 3 MB budget. Labels prefer real inventory names (largest first)
+over ids, and skip placeholder names and the ice-sheet remainder. Regions are
+declared in `GLACIER_REGIONS`, so another RGI region is one entry plus a script
+run.
+
+Glacier name labels are a symbol layer with bundled SDF glyphs
+(`public/glyphs/Glacier/0-255.pbf`, ASCII plus Latin-1, generated once with
+`fontnik` from Liberation Sans), so no glyph server is needed.
 
 ### Rendering
 
@@ -168,8 +209,13 @@ npm run test:browser # GPU smoke test (Playwright, Chromium)
 ```
 
 The unit tests cover the pure layers: CRS/projection math, viewport -> region
-selection, field building and resampling, the shader sources' structure, and
-the globe uniform mapping.
+selection, field building and resampling, the shader sources' structure, the
+globe uniform mapping, the edge-fade factor (1 in the middle of the field, 0 at
+the boundary), layer visibility toggling and persistence (including corrupted
+storage entries), the glacier GeoJSON loader against a small fixture, the
+meridian-only graticule, and the committed glacier file (it parses, its rings
+are closed valid polygons inside the region, it has at most 20 labels and is
+within the 3 MB budget).
 
 The GPU smoke test runs the **production bundle** (built and served by
 `vite preview`) in headless Chromium with WebGL2 on **SwiftShader**, the
@@ -184,14 +230,26 @@ software rasterizer, so it needs no GPU. It waits for the app's debug handle
   vertices per particle from `gl_VertexID`, binds `u_prevState` and has no
   `gl_PointSize`;
 - the particle state changes over one second (animation advances);
+- a programmatic drag keeps the field moving: `fieldMoving()` is true and the
+  trail fade is 0 mid-drag, the particle canvas screenshot differs from the
+  pre-drag one (no freeze), the lit trail texel count stays bounded during the
+  drag instead of accumulating, trails accumulate again after `moveend`, and
+  particles are still alive (no respawn);
 - `gl.getError()` is still clean after the frames.
+
+Measured trail texels during a 20-step drag: 8,470 lit before (accumulated
+trails), 490 / 356 / 280 / 125 / 449 during the drag (fade 0: one frame of
+segments), then 1,981 right after `moveend`, 2,270 after 0.5 s and 5,072 after
+2.5 s as accumulation resumes.
 
 Its limits: it is not a screenshot diff, so it cannot judge visual quality;
 SwiftShader is a software rasterizer, so its timings say nothing about real
-GPU performance; and it exercises the default start view only. It also cannot
-see "teleport artifacts": the segment-rejection branch in the draw shader is
-checked structurally (unit tests) and the program is checked to link, but
-whether a given frame would have drawn a long fake line is not asserted.
+GPU performance. It also cannot see "teleport artifacts": the segment-rejection
+branch in the draw shader is checked structurally (unit tests) and the program
+is checked to link, but whether a given frame would have drawn a long fake line
+is not asserted. The glacier symbol labels are verified to be in the style and
+toggleable, but their glyph rendering is only exercised by MapLibre on
+SwiftShader, not visually diffed.
 
 ## Scientific caveats
 
@@ -222,7 +280,11 @@ whether a given frame would have drawn a long fake line is not asserted.
   tested (the mercator step against MapLibre's own `MercatorCoordinate`).
 - The shader sources are checked structurally by the unit tests (version
   directive, no removed `texture2D` builtins, precision ordering, ramp table
-  consistency, LINES vertex pairing) and the GPU smoke test links the real
-  programs on SwiftShader. Behaviour SwiftShader cannot check (how a segment
-  looks on a real GPU, whether the teleport threshold is visually right) is
-  not verified.
+  consistency, LINES vertex pairing, edge-fade width and smoothstep) and the GPU
+  smoke test links the real programs on SwiftShader. Behaviour SwiftShader
+  cannot check (how a segment looks on a real GPU, whether the teleport
+  threshold is visually right) is not verified.
+- The committed glacier file was checked in the browser on SwiftShader: its
+  outline and label layers exist, toggle from the Layers checkbox, persist
+  across a reload, and draw (outline-colored pixels at both the default zoom
+  and zoom 7).

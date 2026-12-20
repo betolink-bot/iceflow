@@ -192,6 +192,20 @@ uniform vec2 u_stateSize;   // particle state texture size (w, h)
 // (respawn) and the segment is dropped. 0.08 NDC is ~a few pixels to a few
 // tens of pixels depending on the viewport.
 const float SEGMENT_MAX_NDC = 0.08;
+/**
+ * Edge feather: particles fade out over this fraction of the field on each
+ * side, so the field's rectangular bbox does not show as a hard rim.
+ */
+const float EDGE_FADE_WIDTH = 0.03;
+/**
+ * Distance-to-edge factor in field UV space: 0 at the boundary, 1 once the
+ * point is EDGE_FADE_WIDTH inside it (smoothstep, so the fade has no visible
+ * seam at either end). Outside the field it is 0.
+ */
+float edgeFade(vec2 uv) {
+  float d = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  return smoothstep(0.0, EDGE_FADE_WIDTH, d);
+}
 out vec3 v_color;
 void main() {
   int particle = gl_VertexID / 2;
@@ -221,6 +235,9 @@ void main() {
   }
   // One hue per segment: both endpoints use the CURRENT speed.
   v_color = rampColor(speedToT(curr.a));
+  // Soft field edge: fade the segment out near the field bbox boundary (in
+  // field UV space) instead of ending the field at a hard rectangular rim.
+  v_color *= edgeFade(rpToFieldUV(isCurrent ? curr.rg : prev.rg));
 }
 `;
 

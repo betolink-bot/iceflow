@@ -28,6 +28,11 @@ import type { Crs } from '../data/crs';
 import { createCrs } from '../data/crs';
 import type { LonLatBBox } from '../data/itslive/regions';
 import { lonRange, normalizeLonLatBBox } from '../data/itslive/regions';
+import { GLACIER_LABEL_FONT, GLACIER_REGIONS, loadGlacierCollection } from './glaciers';
+import type { GlacierCollection } from './glaciers';
+import { meridianFeatures } from './graticule';
+import { applyLayerVisibility } from './layers';
+import type { LayerMapLike, LayerVisibility } from './layers';
 
 /** A screen-space point in CSS pixels, origin top-left, y down. */
 export interface ScreenPoint {
@@ -291,8 +296,16 @@ export function mercatorScreenCallbacks(center: { lon: number; lat: number }, zo
  * there are no external tile dependencies by default; a real basemap can be
  * passed in later. This keeps the sandbox (no tile access) and offline use
  * working identically.
+ *
+ * @param visibility initial visibility of each context layer group (Layers
+ *   checkboxes); toggled later via `applyLayerVisibility` on the returned map.
  */
-export async function createMap(container: HTMLElement, center: { lon: number; lat: number }, zoom: number): Promise<{
+export async function createMap(
+  container: HTMLElement,
+  center: { lon: number; lat: number },
+  zoom: number,
+  visibility: LayerVisibility = {},
+): Promise<{
   map: import('maplibre-gl').Map;
   mod: typeof import('maplibre-gl');
 } | null> {
@@ -304,6 +317,9 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
       zoom,
       style: {
         version: 8,
+        // Bundled SDF glyphs for the glacier name labels (public/glyphs, no
+        // external font server). Only used by symbol layers.
+        glyphs: `${import.meta.env.BASE_URL}glyphs/{fontstack}/{range}.pbf`,
         sources: {},
         layers: [
           {
@@ -327,9 +343,9 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
         console.warn('IceFlow: globe projection unavailable, staying 2D', err);
       }
       // Geographic context: a bundled 110m land outline (no external tiles,
-      // so it works offline and in sandboxes) plus a graticule, which is
-      // what makes the globe's curvature readable.
-      void addGlobeContext(map);
+      // so it works offline and in sandboxes) plus a meridian graticule and
+      // glacier outlines, each behind a Layers checkbox.
+      void addGlobeContext(map, visibility);
     };
     if (map.isStyleLoaded()) applyGlobe();
     else map.once('style.load', applyGlobe);
@@ -359,11 +375,24 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
 
 /**
  * Add geographic context to the globe: a 110m land outline bundled with the
- * app (public/countries-110m.json, no external tile server) and a graticule.
- * The graticule is what makes the globe's curvature readable. Failures are
- * silently ignored: the particle layer works without any basemap.
+ * app (public/countries-110m.json), a meridian graticule and the prepared
+ * glacier outlines, all from bundled files (no external tile server).
+ *
+ * Every context element belongs to a switchable layer group (`land`,
+ * `graticule`, `glaciers`, see LAYER_DEFINITIONS): layer ids are
+ * `<group>` / `<group>-<part>` so the Layers checkboxes can toggle a whole
+ * group with `applyLayerVisibility`.
+ *
+ * The graticule is meridians only: parallels read as rings on a globe and are
+ * the artifact this avoids. MapLibre handles the antimeridian for lines.
+ *
+ * Failures are logged and ignored: the particle layer works without any
+ * basemap.
  */
-async function addGlobeContext(map: import('maplibre-gl').Map): Promise<void> {
+async function addGlobeContext(
+  map: import('maplibre-gl').Map,
+  visibility: LayerVisibility,
+): Promise<void> {
   try {
     const res = await fetch(`${import.meta.env.BASE_URL}countries-110m.json`);
     if (!res.ok) return;
@@ -391,21 +420,12 @@ async function addGlobeContext(map: import('maplibre-gl').Map): Promise<void> {
       source: 'land',
       paint: { 'line-color': '#3d5a72', 'line-width': 0.6, 'line-opacity': 0.9 },
     });
-    // Graticule every 30 degrees.
-    const lines: GeoJSON.Feature<GeoJSON.LineString>[] = [];
-    for (let lon = -180; lon <= 180; lon += 30) {
-      const coords: [number, number][] = [];
-      for (let lat = -85; lat <= 85; lat += 5) coords.push([lon, lat]);
-      lines.push({ type: 'Feature', properties: { axis: 'lon' }, geometry: { type: 'LineString', coordinates: coords } });
-    }
-    for (let lat = -60; lat <= 60; lat += 30) {
-      const coords: [number, number][] = [];
-      for (let lon = -180; lon <= 180; lon += 5) coords.push([lon, lat]);
-      lines.push({ type: 'Feature', properties: { axis: 'lat' }, geometry: { type: 'LineString', coordinates: coords } });
-    }
+
+    // Meridians every 30 degrees (radial lines; no parallels: they read as
+    // rings around the pole on a globe).
     map.addSource('graticule', {
       type: 'geojson',
-      data: { type: 'FeatureCollection', features: lines } as GeoJSON.FeatureCollection,
+      data: { type: 'FeatureCollection', features: meridianFeatures() } as GeoJSON.FeatureCollection,
     });
     map.addLayer({
       id: 'graticule',
@@ -413,10 +433,71 @@ async function addGlobeContext(map: import('maplibre-gl').Map): Promise<void> {
       source: 'graticule',
       paint: { 'line-color': '#274052', 'line-width': 0.5, 'line-opacity': 0.8 },
     });
+
+    await addGlacierLayers(map);
   } catch (err) {
     // No basemap context available: keep the globe background only, but say
     // why in the console so a silent failure is diagnosable.
     console.warn('IceFlow: globe context unavailable', err);
+  } finally {
+    for (const [id, visible] of Object.entries(visibility)) {
+      applyLayerVisibility(map as LayerMapLike, id, visible);
+    }
+  }
+}
+
+/**
+ * Glacier outline + name layers for every prepared region (currently
+ * Greenland). Outlines are thin lines; names are at most GLACIER_LABEL_LIMIT
+ * labels chosen by the prepare script, drawn as a symbol layer. The glyphs
+ * are bundled under public/glyphs (generated once from a system font; see
+ * README), so no glyph server is needed. Both layers share the region's
+ * source and the `glaciers` layer group, so one checkbox toggles them.
+ */
+async function addGlacierLayers(map: import('maplibre-gl').Map): Promise<void> {
+  for (const region of GLACIER_REGIONS) {
+    let collection: GlacierCollection;
+    try {
+      collection = await loadGlacierCollection(region, import.meta.env.BASE_URL);
+    } catch (err) {
+      console.warn(`IceFlow: glacier layer ${region.id} unavailable`, err);
+      continue;
+    }
+    const sourceId = `glaciers-${region.id}`;
+    map.addSource(sourceId, {
+      type: 'geojson',
+      data: collection as unknown as GeoJSON.FeatureCollection,
+    });
+    map.addLayer({
+      id: `glaciers-${region.id}-outline`,
+      type: 'line',
+      source: sourceId,
+      paint: {
+        'line-color': '#bfe3ff',
+        'line-width': 0.7,
+        'line-opacity': 0.75,
+      },
+    });
+    // Only features with a label property get text; the rest render nothing
+    // (the text field is empty for them, so they never take a label slot).
+    map.addLayer({
+      id: `glaciers-${region.id}-labels`,
+      type: 'symbol',
+      source: sourceId,
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-font': [GLACIER_LABEL_FONT],
+        'text-size': 11,
+        'text-allow-overlap': false,
+        'text-ignore-placement': false,
+        'text-padding': 2,
+      },
+      paint: {
+        'text-color': '#d7ecff',
+        'text-halo-color': '#0b1520',
+        'text-halo-width': 1.2,
+      },
+    });
   }
 }
 

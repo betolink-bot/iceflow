@@ -23,6 +23,8 @@ interface IceflowDebug {
   renderer(): {
     trailFbos: [WebGLFramebuffer, WebGLFramebuffer];
     drawProgram: WebGLProgram;
+    /** Fade factor of the last frame: 0 while the map moves, trail length otherwise. */
+    lastFade: number;
   };
   primary(): {
     fieldTexture: WebGLTexture;
@@ -30,6 +32,8 @@ interface IceflowDebug {
     height: number;
     field: { validCount: number };
   } | null;
+  /** True between movestart and moveend. */
+  fieldMoving(): boolean;
 }
 
 declare global {
@@ -394,6 +398,106 @@ test('GPU smoke: shaders link, field loads, particles move, trails draw', async 
   await expect(page.locator('.panel')).not.toHaveClass(/collapsed/);
 
   // --- No GL error after frames ---------------------------------------
+  expect(await page.evaluate(() => window.iceflowDebug!.gl.getError())).toBe(0);
+});
+
+/**
+ * Part 1 of the v5 task: the field keeps animating while the globe is dragged,
+ * drawn through the live matrix with no trail accumulation (no smear), and the
+ * trail buffer does not grow unboundedly during the drag.
+ *
+ * Lit texels are counted on both trail buffers. During the drag every frame is
+ * fade 0, so the newest buffer holds only that frame's segments and the older
+ * one at most the previous frame's: the total stays near one frame's worth,
+ * while a still map accumulates trails over many frames. Per-sample counts
+ * fluctuate (particles respawn on maxAge, the turning globe moves them in and
+ * out of view), so the assertions are the robust invariants: the worst sample
+ * stays far below the pre-drag accumulated trails, the median does not grow
+ * across the drag, and accumulation resumes after moveend.
+ */
+test('drag: field keeps moving without trail smear', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await page.goto('/');
+  await page.waitForFunction(() => Boolean(window.iceflowDebug?.primary()), null, {
+    timeout: STARTUP_TIMEOUT_MS,
+  });
+  await expect.poll(() => countLitTrailTexels(page), { timeout: 30_000 }).toBeGreaterThan(0);
+
+  // --- Screenshot of the particle canvas before the drag -----------------
+  const canvas = page.locator('canvas.particles');
+  const before = await canvas.screenshot();
+  const litBefore = await countLitTrailTexels(page);
+
+  // --- Programmatic drag across the map -----------------------------------
+  // The particle canvas is pointer-events: none, so the drag reaches the map.
+  const box = (await page.locator('.map').boundingBox())!;
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  const during: number[] = [];
+  let sawMoving = false;
+  let sawZeroFade = false;
+  // 20 small steps: MapLibre fires movestart on the first and moveend only
+  // after the mouse is released, so every sample is mid-drag.
+  for (let i = 1; i <= 20; i++) {
+    await page.mouse.move(cx + i * 8, cy + i * 2);
+    const state = await page.evaluate(() => ({
+      moving: window.iceflowDebug!.fieldMoving(),
+      fade: window.iceflowDebug!.renderer().lastFade,
+    }));
+    sawMoving ||= state.moving;
+    sawZeroFade ||= state.moving && state.fade === 0;
+    during.push(await countLitTrailTexels(page));
+  }
+  const duringShot = await canvas.screenshot();
+  await page.mouse.up();
+  await page.waitForFunction(() => !window.iceflowDebug!.fieldMoving(), null, { timeout: 10_000 });
+
+  // The map really was moving, and trails were off during the drag.
+  expect(sawMoving).toBe(true);
+  expect(sawZeroFade).toBe(true);
+
+  // --- Screen still updates during the drag (no freeze) -------------------
+  expect(Buffer.compare(before, duringShot)).not.toBe(0);
+
+  // --- Trail buffer bounded during the drag -------------------------------
+  // With fade 0 each buffer holds one frame of segments. The count still
+  // fluctuates (particles respawn on maxAge and leave the view as the globe
+  // turns), so the bound is on the worst sample against the pre-drag
+  // accumulated trails, and on the median: no growth over the drag.
+  const median = (v: number[]) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)]!;
+  expect(Math.max(...during)).toBeLessThan(litBefore / 2);
+  expect(median(during.slice(10))).toBeLessThan(median(during.slice(0, 10)) * 2);
+
+  // --- Trails resume after moveend ----------------------------------------
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const r = window.iceflowDebug!.renderer();
+          return r.lastFade;
+        }),
+      { timeout: 10_000 },
+    )
+    .toBeGreaterThan(0);
+  const settled = await countLitTrailTexels(page);
+  await page.waitForTimeout(500);
+  const accumulated = await countLitTrailTexels(page);
+  expect(accumulated).toBeGreaterThan(settled);
+
+  // --- Particles stay where they were (no respawn on moveend) -------------
+  // The state texture is not re-spawned on moveend; positions remain valid.
+  const simSize = await page.evaluate(() => window.iceflowDebug!.simulation().size);
+  const state = await readStateTexture(page, simSize.width, simSize.height);
+  let alive = 0;
+  for (let i = 0; i < simSize.width * simSize.height; i++) {
+    if ((state[i * 4 + 3] ?? 0) > 0 && ((state[i * 4] ?? 0) !== 0 || (state[i * 4 + 1] ?? 0) !== 0)) alive++;
+  }
+  expect(alive).toBeGreaterThan(1000);
+
+  expect(pageErrors).toEqual([]);
   expect(await page.evaluate(() => window.iceflowDebug!.gl.getError())).toBe(0);
 });
 

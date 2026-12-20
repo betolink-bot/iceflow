@@ -35,6 +35,8 @@ import {
   viewportRPBounds,
 } from './map/map';
 import type { Affine2 } from './map/map';
+import { applyLayerVisibility, readStoredLayers } from './map/layers';
+import type { LayerMapLike, LayerVisibility } from './map/layers';
 import { readGlobeProjectionData } from './map/globe';
 import { ParticleSimulation } from './particles/simulation';
 import { TrailRenderer, createFieldTexture, createMercatorLutTexture } from './particles/renderer';
@@ -107,6 +109,9 @@ export async function startApp(): Promise<void> {
   mapContainer.className = 'map';
   const glCanvas = document.createElement('canvas');
   glCanvas.className = 'particles';
+  // One object shared with addGlobeContext: toggles clicked while the bundled
+  // layers are still loading are applied when they arrive.
+  const layerVisibility: LayerVisibility = readStoredLayers();
   const controls = createControls(dataset.id, settings, {
     onSettingsChange: (next) => {
       const countChanged = next.particleCount !== settings.particleCount;
@@ -116,11 +121,14 @@ export async function startApp(): Promise<void> {
       if (countChanged) recreateParticles();
       if (resChanged || countChanged || floorChanged) scheduleRebuild(true);
     },
-  });
+    onLayerToggle: (id, visible) => {
+      if (map) applyLayerVisibility(map as unknown as LayerMapLike, id, visible);
+    },
+  }, layerVisibility);
   root.append(mapContainer, glCanvas, controls.element);
 
   // --- map (optional) ---------------------------------------------------
-  const mapResult = await createMap(mapContainer, dataset.region.center, dataset.region.zoom);
+  const mapResult = await createMap(mapContainer, dataset.region.center, dataset.region.zoom, layerVisibility);
   const map = mapResult?.map ?? null;
   const maplibre = mapResult?.mod ?? null;
   let view: ViewState = {
@@ -201,12 +209,11 @@ export async function startApp(): Promise<void> {
   /** All catalog region extents (filled as regions are opened). */
   const regionExtents = new Map<string, LonLatBBox>();
   /**
-   * Timestamp of the last map movement. The screen-space trails smear while
-   * the globe moves, so animation is skipped for a short window after any
-   * move event (a timestamp, not a flag: MapLibre can fire `move` without a
-   * matching `moveend`, which would leave a flag stuck).
+   * True while the map is moving: the globe matrix changes every frame, so
+   * trails (screen space) are not accumulated and the field keeps animating
+   * through the live projection instead.
    */
-  let lastMapMove = 0;
+  let moving = false;
   let rebuildTimer: number | undefined;
   let requestId = 0;
   let inFlight = false;
@@ -604,18 +611,23 @@ export async function startApp(): Promise<void> {
   if (map) {
     let lastZoom = view.zoom;
     let lastBBox = currentViewportLonLat();
-    // Trail buffers live in screen space: while the globe moves they would
-    // smear stale streaks across the new view (the "smudging" artifact), so
-    // the animation freezes during movement and clears once it settles.
+    // Trail buffers live in screen space: accumulating them while the globe
+    // moves would smear stale streaks across the new view. Instead the field
+    // keeps animating during movement with trail accumulation off (fade 0,
+    // see the render loop), and accumulation resumes on moveend.
     map.on('movestart', () => {
-      lastMapMove = performance.now();
+      moving = true;
     });
-    map.on('move', () => {
-      lastMapMove = performance.now();
+    // `idle` is a safety net: MapLibre can fire `move` without a matching
+    // `moveend`, and a stuck flag would keep trails off forever.
+    map.on('idle', () => {
+      moving = false;
     });
     map.on('moveend', () => {
-      lastMapMove = 0;
-      // Drop the stale screen-space trails; particles respawn in the new view.
+      moving = false;
+      // Resume trails from a clean buffer: the frames drawn while moving are
+      // single-frame snapshots, so continuing from them would connect
+      // unrelated positions.
       renderer.clear();
       const bbox = currentViewportLonLat();
       const zoomChanged = Math.abs(map.getZoom() - lastZoom) > ZOOM_THRESHOLD;
@@ -647,9 +659,14 @@ export async function startApp(): Promise<void> {
     last = now;
     requestAnimationFrame(frame);
     const uniforms = fieldUniforms();
-    // 120 ms grace after the last move event so the final frame settles.
-    const moving = lastMapMove !== 0 && now - lastMapMove < 120;
-    if (settings.paused || moving || !uniforms || !primary) return;
+    if (settings.paused || !uniforms || !primary) return;
+    // While the globe moves the simulation and the draw pass keep running
+    // through the live matrix, but trails are not accumulated: fade 0 clears
+    // the buffer each frame so it shows only the current particle positions
+    // (the draw pass below then adds this frame's segments). On moveend the
+    // user's trail length is restored (no respawn needed: the particles are
+    // where the simulation left them).
+    const trailFade = moving ? 0 : Math.pow(settings.trailLength, dt);
     const j = currentJacobian(primary.crs);
     if (!j) return;
     gl.getError(); // drain
@@ -677,8 +694,9 @@ export async function startApp(): Promise<void> {
       mapA: mat2ToGL(clip.a),
       mapB: clip.b,
       speed: speedScale(),
-      // Retention per second: frame-rate independent trail decay.
-      fade: Math.pow(settings.trailLength, dt),
+      // Retention per second: frame-rate independent trail decay. 0 while the
+      // map moves, so each moving frame shows only the current positions.
+      fade: trailFade,
       // GLOBE path when available; the affine uniforms above stay as the
       // documented fallback for transforms without projection data.
       globe: proj
@@ -703,9 +721,11 @@ export async function startApp(): Promise<void> {
   // inspect the live simulation and trail buffers. Harmless in production.
   (window as unknown as Record<string, unknown>).iceflowDebug = {
     gl,
+    map: () => map,
     simulation: () => simulation,
     renderer: () => renderer,
     primary: () => primary,
+    fieldMoving: () => moving,
   };
 
   // Resize handling

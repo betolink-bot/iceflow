@@ -12,6 +12,9 @@ import {
   rampTicks,
   speedToT,
 } from '../color-ramp';
+import { LAYER_DEFINITIONS } from '../map/glaciers';
+import { readStoredLayers, storeLayerVisibility } from '../map/layers';
+import type { LayerVisibility } from '../map/layers';
 
 export interface Settings {
   particleCount: number;
@@ -64,12 +67,16 @@ export interface StatusInfo {
 
 export interface ControlsCallbacks {
   onSettingsChange: (settings: Settings) => void;
+  /** A Layers checkbox changed; the map applies it and shows/hides markers. */
+  onLayerToggle: (id: string, visible: boolean) => void;
 }
 
 export interface ControlsHandle {
   element: HTMLElement;
   setStatus: (status: StatusInfo) => void;
   getSettings: () => Settings;
+  /** Current layer visibility (as last toggled). */
+  getLayers: () => LayerVisibility;
 }
 
 /** Where the collapsed/expanded state is remembered across reloads. */
@@ -113,6 +120,8 @@ export function createControls(
   datasetId: string,
   initial: Settings,
   cb: ControlsCallbacks,
+  /** Optional shared visibility object (see app.ts): mutated on toggle. */
+  sharedLayers?: LayerVisibility,
 ): ControlsHandle {
   const settings: Settings = { ...initial };
 
@@ -255,6 +264,34 @@ export function createControls(
     emit();
   });
 
+  // Layers: persisted checkboxes for the bundled context layers. The initial
+  // state comes from localStorage (defaults on a first visit), so the map can
+  // be created with it before any checkbox exists. When the app passes its
+  // shared object, toggles mutate that same object so the map loader sees them.
+  const layerVisibility = sharedLayers ?? readStoredLayers(storage);
+  const layerCheckboxes: HTMLInputElement[] = [];
+  const layersSection = el('div', { class: 'layers' }, [
+    el('div', { class: 'layers-title' }, ['Layers']),
+    ...LAYER_DEFINITIONS.map((layer) => {
+      const input = el('input', {
+        id: `layer-${layer.id}`,
+        type: 'checkbox',
+        ...(layerVisibility[layer.id] ? { checked: '' } : {}),
+      });
+      input.addEventListener('change', () => {
+        const visible = input.checked;
+        layerVisibility[layer.id] = visible;
+        storeLayerVisibility(layer.id, visible, storage);
+        cb.onLayerToggle(layer.id, visible);
+      });
+      layerCheckboxes.push(input);
+      return el('div', { class: 'row layer-row' }, [
+        input,
+        el('label', { for: `layer-${layer.id}` }, [layer.label]),
+      ]);
+    }),
+  ]);
+
   // Status
   const status = el('div', { class: 'status', role: 'status', 'aria-live': 'polite' }, ['Loading...']);
   // Sticky note under the status line (degraded-mode warnings); hidden when empty.
@@ -271,6 +308,7 @@ export function createControls(
     el('div', { class: 'row' }, [el('label', { for: 'speed' }, ['Speed']), speedValue, speedSlider]),
     el('div', { class: 'row' }, [el('label', { for: 'trail' }, ['Trails']), trailSlider]),
     el('div', { class: 'row' }, [pauseBtn]),
+    layersSection,
   ]);
 
   element.append(header, controls, status, statusNote, legend);
@@ -279,6 +317,7 @@ export function createControls(
   return {
     element,
     getSettings: () => ({ ...settings }),
+    getLayers: () => ({ ...layerVisibility }),
     setStatus: (info: StatusInfo) => {
       const parts: string[] = [];
       if (info.loading) parts.push('Loading field...');

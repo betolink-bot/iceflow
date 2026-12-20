@@ -51,6 +51,8 @@ export class TrailRenderer {
   private readonly trails: [WebGLTexture, WebGLTexture];
   private readonly trailFbos: [WebGLFramebuffer, WebGLFramebuffer];
   private current = 0;
+  /** Fade factor of the last render() call (0 while the map moves). */
+  lastFade = 1;
 
   constructor(gl: WebGL2RenderingContext, opts: RendererOptions) {
     this.gl = gl;
@@ -152,6 +154,7 @@ export class TrailRenderer {
     globe?: GlobeDrawUniforms | null;
   }): void {
     const gl = this.gl;
+    this.lastFade = args.fade;
     const write = 1 - this.current;
     const read = this.current;
 
