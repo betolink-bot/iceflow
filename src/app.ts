@@ -645,6 +645,15 @@ export async function startApp(): Promise<void> {
   };
   requestAnimationFrame(frame);
 
+  // Debug handle: lets a browser console (or the deployment smoke test)
+  // inspect the live simulation and trail buffers. Harmless in production.
+  (window as unknown as Record<string, unknown>).iceflowDebug = {
+    gl,
+    simulation: () => simulation,
+    renderer: () => renderer,
+    primary: () => primary,
+  };
+
   // Resize handling
   window.addEventListener('resize', () => {
     glCanvas.width = Math.floor(window.innerWidth);
