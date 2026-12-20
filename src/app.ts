@@ -656,7 +656,9 @@ export async function startApp(): Promise<void> {
     // mild zoom-based growth, capped at 2 px. The field reads through density
     // and brightness buildup, not through fat dots.
     const zoomNorm = Math.min(1, Math.max(0, (map ? map.getZoom() : view.zoom) / 12));
-    const pointSize = Math.min(2, Math.max(1, 1 + zoomNorm));
+    // Hairline dots: at most 1.5 px. Wider dots stack several particles per
+    // texel and bleach the additive trail to white.
+    const pointSize = Math.min(1.5, Math.max(1, 1 + zoomNorm * 0.5));
     gl.getError(); // drain
     simulation.step({
       field: uniforms,

@@ -29,7 +29,10 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  particleCount: 25000,
+  // 10k, not 25k: measured, 25k particles in a phone-sized canvas land ~7 per
+  // texel, which saturates the additive trail buffer to white regardless of
+  // per-particle brightness. 10k keeps overlapping texels mid-ramp.
+  particleCount: 10000,
   yearsPerSecond: 20,
   // Per-second trail retention, frame-rate independent: the app applies
   // pow(trailLength, dt) each frame. 0.93 gives streaks that live a few
