@@ -72,14 +72,16 @@ describe('rampColor', () => {
     expect(rampColor(0)).not.toEqual(rampColor(1));
   });
 
-  it('maps typical ice (200-500 m/yr) to green', () => {
+  it('maps typical ice (200-350 m/yr) to green', () => {
     // The middle of [floor, cap] on the log scale is the green stop...
     const mid = rampColor(0.5);
     expect(mid[1]).toBeGreaterThan(0.8); // strong green
     expect(mid[0]).toBeLessThan(0.5); // little red
     expect(mid[2]).toBeLessThan(0.4); // little blue
-    // ...and a typical 200-500 m/yr cell lands in the green neighbourhood.
-    for (const speed of [200, 350, 500]) {
+    // ...and typical interior ice lands in the green neighbourhood. With the
+    // 1k cap, 500 m/yr (fast ice) sits in yellow-green, so it is checked
+    // separately instead of being forced into pure green.
+    for (const speed of [200, 350]) {
       const t = speedToT(speed);
       expect(t).toBeGreaterThan(0.2);
       expect(t).toBeLessThan(0.65);
@@ -87,6 +89,9 @@ describe('rampColor', () => {
       expect(c[1]).toBeGreaterThan(c[0]);
       expect(c[1]).toBeGreaterThan(c[2]);
     }
+    // 500 m/yr still reads green-dominant (no blue excess).
+    const fast = rampColor(speedToT(500));
+    expect(fast[1]).toBeGreaterThan(fast[2]);
   });
 });
 

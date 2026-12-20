@@ -25,7 +25,10 @@ export interface RampStop {
  */
 export const DEFAULT_SPEED_FLOOR = 100;
 /** Default upper end of the color scale (m/yr). */
-export const DEFAULT_SPEED_CAP = 3000;
+/** Default top of the color ramp (m/yr). 1k, not 3k: typical Greenland ice at
+ * 100-500 m/yr then lands in the green-to-yellow band, and only the fastest
+ * outlet glaciers reach the warm end. Values above it are clamped. */
+export const DEFAULT_SPEED_CAP = 1000;
 /** Floor values offered by the UI (m/yr). */
 export const SPEED_FLOORS = [10, 25, 50, 100, 200, 500] as const;
 

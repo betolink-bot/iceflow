@@ -165,9 +165,12 @@ export class TrailRenderer {
     gl.uniform1f(this.fadeUniforms.u_fade!, args.fade);
     this.drawFullscreenQuad(this.fadeProgram);
 
-    // 2. additively draw particles into the same write buffer
+    // 2. draw particles into the same write buffer.
+    // MAX blending, not additive: trails of overlapping particles keep the
+    // brightest speed hue instead of summing RGB to white. Alpha still takes
+    // the max so the trail's coverage accumulates normally.
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.blendEquation(gl.MAX);
     gl.useProgram(this.drawProgram);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, args.stateTexture);
@@ -215,8 +218,10 @@ export class TrailRenderer {
     // 3. composite the trail onto the default framebuffer
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.width, this.height);
-    // The trail buffer is premultiplied (rgb already scaled by coverage),
-    // matching the premultipliedAlpha context.
+    // Composite is a plain copy of the trail (premultiplied, matching the
+    // premultipliedAlpha context), so restore the default blend equation
+    // first: the particle pass above set it to MAX.
+    gl.blendEquation(gl.FUNC_ADD);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.fadeProgram);
     gl.activeTexture(gl.TEXTURE0);
