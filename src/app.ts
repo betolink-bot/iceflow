@@ -598,6 +598,7 @@ export async function startApp(): Promise<void> {
     if (settings.paused || moving || !uniforms || !primary) return;
     const j = currentJacobian(primary.crs);
     if (!j) return;
+    gl.getError(); // drain
     simulation.step({
       field: uniforms,
       mapA: mat2ToGL(j.a),
@@ -607,6 +608,7 @@ export async function startApp(): Promise<void> {
       yearsPerSecond: settings.yearsPerSecond,
       maxAge: MAX_AGE_S,
     });
+    const eStep = gl.getError();
     const clip = clipAffine(j, glCanvas.width, glCanvas.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -636,6 +638,10 @@ export async function startApp(): Promise<void> {
           }
         : null,
     });
+    const eDraw = gl.getError();
+    if (eStep !== 0 || eDraw !== 0) {
+      controls.setStatus({ error: `GL error step=${eStep} draw=${eDraw}` });
+    }
   };
   requestAnimationFrame(frame);
 
