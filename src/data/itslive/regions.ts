@@ -132,6 +132,13 @@ export interface SelectRegionsOptions {
   maxRegions?: number;
   /** What to do when no region intersects: 'nearest' (default) or 'none'. */
   fallback?: 'nearest' | 'none';
+  /**
+   * Viewport area above which a region's small overlap is not enough to be
+   * picked: when the camera sees a whole hemisphere, a region that only
+   * touches the edge of the view would waste the particle budget. Regions
+   * covering the centre are always kept.
+   */
+  minOverlapFraction?: number;
 }
 
 export interface RegionSelection {
@@ -154,17 +161,19 @@ export function selectRegions(
   extents: readonly RegionExtent[],
   opts: SelectRegionsOptions = {},
 ): RegionSelection {
-  const { maxRegions = 2, fallback = 'nearest' } = opts;
+  const { maxRegions = 2, fallback = 'nearest', minOverlapFraction = 0 } = opts;
   const center = bboxCenter(viewport);
+  const vpArea = Math.max(1e-9, bboxArea(viewport));
   const scored: { ext: RegionExtent; contains: boolean; overlap: number }[] = [];
   for (const ext of extents) {
     const inter = intersectLonLat(viewport, ext.bbox);
     if (!inter) continue;
-    scored.push({
-      ext,
-      contains: bboxContains(ext.bbox, center.lon, center.lat),
-      overlap: bboxArea(inter),
-    });
+    const contains = bboxContains(ext.bbox, center.lon, center.lat);
+    const overlap = bboxArea(inter);
+    // A region that only grazes the edge of a hemisphere-wide view is not
+    // worth the particle budget; one under the centre always is.
+    if (!contains && overlap / vpArea < minOverlapFraction) continue;
+    scored.push({ ext, contains, overlap });
   }
   scored.sort((a, b) => Number(b.contains) - Number(a.contains) || b.overlap - a.overlap);
   const picked = scored.slice(0, Math.max(1, maxRegions));

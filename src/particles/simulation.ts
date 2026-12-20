@@ -19,6 +19,11 @@ export interface SimulationOptions {
   particleCount: number;
   /** Seconds a particle lives before respawn. */
   maxAge: number;
+  /**
+   * Compile the spawn pass for the GLOBE path (far-side rejection). Must match
+   * whether the draw pass runs with globe projection.
+   */
+  globe?: boolean;
 }
 
 /** State texture size for N particles: near-square. */
@@ -56,6 +61,8 @@ export interface GlobeUniforms {
   projectionTransition: number;
   /** Tile mercator mapping [x, y, scaleX, scaleY]; [0,0,1,1] for the world. */
   tileMercatorCoords: [number, number, number, number];
+  /** Per-field mercator LUT (RP -> web mercator [0,1]). */
+  mercatorTexture: WebGLTexture;
 }
 
 export class ParticleSimulation {
@@ -81,7 +88,11 @@ export class ParticleSimulation {
     this.size = stateTextureSize(opts.particleCount);
 
     this.simProgram = linkProgram(gl, QUAD_VERT, SIM_FRAG, 'sim');
-    this.spawnProgram = linkProgram(gl, QUAD_VERT, SPAWN_FRAG, 'spawn');
+    // `#version` must stay first, so the GLOBE define is inserted after it.
+    const spawnSource = opts.globe
+      ? SPAWN_FRAG.replace('#version 300 es', '#version 300 es\n#define GLOBE')
+      : SPAWN_FRAG;
+    this.spawnProgram = linkProgram(gl, QUAD_VERT, spawnSource, 'spawn');
     this.simUniforms = uniformLocations(gl, this.simProgram, [
       'u_state', 'u_dt', 'u_yearsPerSecond', 'u_seed', 'u_mode', 'u_maxAge',
       'u_vxvy', 'u_fieldBBox', 'u_mapA', 'u_mapB', 'u_fieldSize',
@@ -90,6 +101,9 @@ export class ParticleSimulation {
     this.spawnUniforms = uniformLocations(gl, this.spawnProgram, [
       'u_seed', 'u_maxAge', 'u_vxvy', 'u_fieldBBox', 'u_mapA', 'u_mapB', 'u_fieldSize',
       'u_speedFloor', 'u_speedCap',
+      // Globe-only (present when the spawn shader is compiled with GLOBE).
+      'u_mercator', 'u_projection_matrix', 'u_projection_tile_mercator_coords',
+      'u_projection_clipping_plane', 'u_projection_transition', 'u_projection_fallback_matrix',
     ]);
 
     const buf = gl.createBuffer();
@@ -126,10 +140,12 @@ export class ParticleSimulation {
     mapB: [number, number],
     maxAge: number,
     speed: SpeedScale,
+    globe: GlobeUniforms | null = null,
   ): void {
     const gl = this.gl;
     gl.useProgram(this.spawnProgram);
     this.bindField(this.spawnUniforms, field, mapA, mapB, 0, speed);
+    this.bindGlobe(this.spawnUniforms, globe);
     gl.uniform1f(this.spawnUniforms.u_seed!, this.seed);
     gl.uniform1f(this.spawnUniforms.u_maxAge!, maxAge);
     gl.viewport(0, 0, this.size.width, this.size.height);
@@ -137,6 +153,35 @@ export class ParticleSimulation {
     this.drawQuad(this.spawnProgram);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.resetFromSpawn();
+  }
+
+  /** Globe-only uniforms (projection matrix, horizon plane, mercator LUT). */
+  private bindGlobe(
+    uniforms: Record<string, WebGLUniformLocation | null>,
+    globe: GlobeUniforms | null,
+  ): void {
+    if (!globe) return;
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, globe.mercatorTexture);
+    gl.uniform1i(uniforms.u_mercator!, 2);
+    gl.uniformMatrix4fv(uniforms.u_projection_matrix!, false, globe.mainMatrix);
+    gl.uniform4f(
+      uniforms.u_projection_tile_mercator_coords!,
+      globe.tileMercatorCoords[0],
+      globe.tileMercatorCoords[1],
+      globe.tileMercatorCoords[2],
+      globe.tileMercatorCoords[3],
+    );
+    gl.uniform4f(
+      uniforms.u_projection_clipping_plane!,
+      globe.clippingPlane[0],
+      globe.clippingPlane[1],
+      globe.clippingPlane[2],
+      globe.clippingPlane[3],
+    );
+    gl.uniform1f(uniforms.u_projection_transition!, globe.projectionTransition);
+    gl.uniformMatrix4fv(uniforms.u_projection_fallback_matrix!, false, globe.fallbackMatrix);
   }
 
   /** Copy the spawn texture into both state textures (clears the history). */

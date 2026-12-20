@@ -171,6 +171,7 @@ export async function startApp(): Promise<void> {
     simulation = new ParticleSimulation(gl, {
       particleCount: settings.particleCount,
       maxAge: MAX_AGE_S,
+      globe: globeAvailable(),
     });
     renderer = new TrailRenderer(gl, {
       width: glCanvas.width,
@@ -428,7 +429,13 @@ export async function startApp(): Promise<void> {
         if (bbox) extents.push({ id: r.id, bbox });
       }),
     );
-    const selection = selectRegions(vp, extents, { maxRegions: MAX_REGIONS, fallback: 'none' });
+    const selection = selectRegions(vp, extents, {
+      maxRegions: MAX_REGIONS,
+      fallback: 'none',
+      // On a hemisphere-wide view a region that only grazes the edge would
+      // starve the one under the centre.
+      minOverlapFraction: 0.05,
+    });
     if (selection.regions.length === 0) {
       // Nothing intersects: keep the nearest region as the camera hint but
       // show no data (never silently show a far-away mosaic as if it were here).
@@ -527,7 +534,26 @@ export async function startApp(): Promise<void> {
     if (!uniforms || !primary) return;
     const j = currentJacobian(primary.crs);
     if (!j) return;
-    simulation.spawn(uniforms, mat2ToGL(j.a), j.b, MAX_AGE_S, speedScale());
+    // The spawn shader skips far-side positions, so it needs the live globe
+    // projection (same uniforms as the draw pass).
+    const proj = map ? readGlobeProjectionData(map.transform) : null;
+    simulation.spawn(
+      uniforms,
+      mat2ToGL(j.a),
+      j.b,
+      MAX_AGE_S,
+      speedScale(),
+      proj
+        ? {
+            mainMatrix: Float32Array.from(proj.mainMatrix),
+            fallbackMatrix: Float32Array.from(proj.fallbackMatrix),
+            clippingPlane: proj.clippingPlane,
+            projectionTransition: proj.projectionTransition,
+            tileMercatorCoords: proj.tileMercatorCoords,
+            mercatorTexture: primary.mercatorTexture,
+          }
+        : null,
+    );
     renderer.clear();
   };
 

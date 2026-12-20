@@ -131,6 +131,9 @@ void main() {
  */
 export const SPAWN_FRAG = /* glsl */ `#version 300 es
 ${GLSL_COMMON}
+#ifdef GLOBE
+${GLSL_GLOBE}
+#endif
 ${GLSL_RNG}
 
 uniform float u_seed;
@@ -147,6 +150,11 @@ void main() {
     vec2 rnd = hash22(seedBase + float(attempt) * 17.17);
     vec2 rp = mix(u_fieldBBox.xy, u_fieldBBox.zw, rnd);
     vec3 s = sampleField(rpToFieldUV(rp));
+    // Skip positions on the far side of the globe: they exist but the planet
+    // hides them, so they would waste the particle budget.
+#ifdef GLOBE
+    if (rpBehindGlobe(rp)) continue;
+#endif
     if (s.z > 0.0) {
       outState = vec4(rp, hash12(seedBase + 3.3) * u_maxAge, length(s.xy));
       return;
