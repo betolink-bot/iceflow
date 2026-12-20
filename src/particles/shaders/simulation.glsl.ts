@@ -208,9 +208,11 @@ export const DRAW_FRAG = /* glsl */ `#version 300 es
 precision highp float;
 in vec3 v_color;
 out vec4 outColor;
-// Low per-particle brightness: additive accumulation over a trail builds up to
-// the ramp color instead of clipping to white on the first few frames.
-const float PARTICLE_BRIGHTNESS = 0.25;
+// Very low per-particle brightness: additive accumulation over a trail builds
+// up to the ramp color instead of clipping to white within a few frames.
+// Measured: at 0.25 a 2 px dot saturates a texel after ~4 overlapping particles
+// (a fraction of a second at 25k particles), so the field reads white.
+const float PARTICLE_BRIGHTNESS = 0.06;
 void main() { outColor = vec4(v_color * PARTICLE_BRIGHTNESS, PARTICLE_BRIGHTNESS); }
 `;
 
