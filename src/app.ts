@@ -436,11 +436,11 @@ export async function startApp(): Promise<void> {
     inFlight = true;
     controls.setStatus({ loading: true });
     const id = ++requestId;
+    const picked = selection.regions
+      .map((e) => REGIONS.find((r) => r.id === e.id))
+      .filter((r): r is RegionDescriptor => r !== undefined);
+    const next: LoadedRegion[] = [];
     try {
-      const picked = selection.regions
-        .map((e) => REGIONS.find((r) => r.id === e.id))
-        .filter((r): r is RegionDescriptor => r !== undefined);
-      const next: LoadedRegion[] = [];
       for (const region of picked) {
         if (id !== requestId) return; // superseded
         const d = datasetFor(region);
@@ -451,12 +451,19 @@ export async function startApp(): Promise<void> {
         const res = await requestField(d, bbox, settings.fieldResolution, id);
         if (id !== requestId || !res) continue;
         const r = makeRegion(region, d, res);
-        if (r) next.push(r);
+        if (!r) continue;
+        next.push(r);
+        // Publish as soon as the first region is ready: waiting for every
+        // region leaves the UI on "Loading..." for a long time.
+        applyLoaded([...next]);
+        respawn();
       }
       if (id !== requestId) {
         for (const r of next) disposeRegion(r);
         return;
       }
+      // Every picked region finished (or was skipped): replace the previous
+      // set with this complete one.
       applyLoaded(next);
     } catch (err) {
       controls.setStatus({ error: err instanceof Error ? err.message : String(err) });
