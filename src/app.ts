@@ -207,9 +207,11 @@ export async function startApp(): Promise<void> {
 
   const screenUnproject = (): ((p: { x: number; y: number }) => { lon: number; lat: number }) => {
     if (map && maplibre) {
-      const t = map.transform;
+      // Public unproject: it handles globe projection correctly, whereas the
+      // internal transform's screenPointToLocation is Mercator-only.
+      const m = map;
       return (p) => {
-        const ll = t.screenPointToLocation(new maplibre.Point(p.x, p.y));
+        const ll = m.unproject(new maplibre.Point(p.x, p.y));
         return { lon: ll.lng, lat: ll.lat };
       };
     }
@@ -407,7 +409,10 @@ export async function startApp(): Promise<void> {
 
   const buildRegions = async (respawnRequested = false): Promise<void> => {
     const vp = currentViewportLonLat();
-    if (!vp) return;
+    if (!vp) {
+      controls.setStatus({ error: 'Could not determine the viewport bounds' });
+      return;
+    }
     // Discover extents lazily: opening a region header is cheap, and the
     // selection policy needs every candidate's extent to rank them.
     const extents: RegionExtent[] = [];
