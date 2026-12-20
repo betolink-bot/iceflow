@@ -197,7 +197,21 @@ export function viewportRPBounds(
     maxX = Math.max(maxX, p.x);
     maxY = Math.max(maxY, p.y);
   }
-  if (!Number.isFinite(minX)) return null;
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    return null;
+  }
+  // A partial unprojection (corners past the globe horizon come back
+  // non-finite and are skipped) can leave an inverted or degenerate box.
+  // Returning it would poison every downstream conversion; fall back to a
+  // small box around the view centre instead.
+  if (maxX <= minX || maxY <= minY) {
+    const c = unproject({ x: width / 2, y: height / 2 });
+    if (!Number.isFinite(c.lon) || !Number.isFinite(c.lat)) return null;
+    const p = crs.forward(c.lon, c.lat);
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+    const half = 50_000; // 50 km around the centre
+    return { minX: p.x - half, minY: p.y - half, maxX: p.x + half, maxY: p.y + half };
+  }
   const dx = (maxX - minX) * pad;
   const dy = (maxY - minY) * pad;
   return { minX: minX - dx, minY: minY - dy, maxX: maxX + dx, maxY: maxY + dy };
