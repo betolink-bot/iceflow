@@ -267,6 +267,12 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
     // overlay; the Jacobian is fit from real project/unproject samples of
     // the globe transform and degrades gracefully near the horizon.
     map.setProjection({ type: 'globe' });
+    // Geographic context: a bundled 110m land outline (no external tiles,
+    // so it works offline and in sandboxes) plus a graticule, which is what
+    // makes the globe's curvature readable. Added after `load` below.
+    map.once('load', () => {
+      void addGlobeContext(map);
+    });
     return await new Promise((resolve) => {
       let settled = false;
       const done = (result: { map: import('maplibre-gl').Map; mod: typeof import('maplibre-gl') } | null) => {
@@ -286,6 +292,67 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
     });
   } catch {
     return null;
+  }
+}
+
+/**
+ * Add geographic context to the globe: a 110m land outline bundled with the
+ * app (public/countries-110m.json, no external tile server) and a graticule.
+ * The graticule is what makes the globe's curvature readable. Failures are
+ * silently ignored: the particle layer works without any basemap.
+ */
+async function addGlobeContext(map: import('maplibre-gl').Map): Promise<void> {
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}countries-110m.json`);
+    if (!res.ok) return;
+    const { feature } = await import('topojson-client');
+    // Minimal structural types: the bundled TopoJSON has a `countries`
+    // geometry collection under `objects`.
+    type Topo = { objects: Record<string, Parameters<typeof feature>[1]> };
+    const topo = (await res.json()) as Topo;
+    const countries = topo.objects.countries;
+    if (!countries) return;
+    const geo = feature(topo as Parameters<typeof feature>[0], countries);
+    map.addSource('land', {
+      type: 'geojson',
+      data: geo as unknown as GeoJSON.FeatureCollection,
+    });
+    map.addLayer({
+      id: 'land-fill',
+      type: 'fill',
+      source: 'land',
+      paint: { 'fill-color': '#16242f', 'fill-opacity': 0.9 },
+    });
+    map.addLayer({
+      id: 'land-outline',
+      type: 'line',
+      source: 'land',
+      paint: { 'line-color': '#3d5a72', 'line-width': 0.6, 'line-opacity': 0.9 },
+    });
+    // Graticule every 30 degrees.
+    const lines: GeoJSON.Feature<GeoJSON.LineString>[] = [];
+    for (let lon = -180; lon <= 180; lon += 30) {
+      const coords: [number, number][] = [];
+      for (let lat = -85; lat <= 85; lat += 5) coords.push([lon, lat]);
+      lines.push({ type: 'Feature', properties: { axis: 'lon' }, geometry: { type: 'LineString', coordinates: coords } });
+    }
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const coords: [number, number][] = [];
+      for (let lon = -180; lon <= 180; lon += 5) coords.push([lon, lat]);
+      lines.push({ type: 'Feature', properties: { axis: 'lat' }, geometry: { type: 'LineString', coordinates: coords } });
+    }
+    map.addSource('graticule', {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: lines } as GeoJSON.FeatureCollection,
+    });
+    map.addLayer({
+      id: 'graticule',
+      type: 'line',
+      source: 'graticule',
+      paint: { 'line-color': '#274052', 'line-width': 0.5, 'line-opacity': 0.8 },
+    });
+  } catch {
+    // No basemap context available: keep the globe background only.
   }
 }
 
