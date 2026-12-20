@@ -277,7 +277,11 @@ export function gridLonLatBBox(crs: Crs, grid: GridGeometry): LonLatBBox {
   let maxLat = -Infinity;
   const push = (x: number, y: number) => {
     const { lon, lat } = crs.inverse(x, y);
+    // Far outside a projection's valid area (e.g. a UTM inverse at polar
+    // mosaic corners) the series diverges: reject impossible values instead
+    // of poisoning the extent with them.
     if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
+    if (lat < -90 || lat > 90 || lon < -360 || lon > 360) return;
     lons.push(lon);
     minLat = Math.min(minLat, lat);
     maxLat = Math.max(maxLat, lat);
@@ -292,8 +296,18 @@ export function gridLonLatBBox(crs: Crs, grid: GridGeometry): LonLatBBox {
     push(x0, y);
     push(x1, y);
   }
+  // Also sample the interior on a coarse grid: some projections only fail
+  // near corners, and interior points recover a usable extent.
+  for (let j = 1; j < 4; j++) {
+    for (let i = 1; i < 4; i++) {
+      push(x0 + ((x1 - x0) * i) / 4, y0 + ((y1 - y0) * j) / 4);
+    }
+  }
   if (!Number.isFinite(minLat)) {
-    return { minLon: -180, minLat: -MERCATOR_MAX_LAT, maxLon: 180, maxLat: MERCATOR_MAX_LAT };
+    // Nothing could be projected. An empty extent (not the whole world: that
+    // would make this region match every viewport) means "unknown", so the
+    // region can still be picked by fallback but never as an intersection.
+    return { minLon: 0, minLat: 0, maxLon: 0, maxLat: 0 };
   }
   const lat0 = Math.max(-MERCATOR_MAX_LAT, minLat);
   const lat1 = Math.min(MERCATOR_MAX_LAT, maxLat);
