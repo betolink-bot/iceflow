@@ -206,7 +206,10 @@ export class TrailRenderer {
     gl.uniformMatrix2fv(this.drawUniforms.u_mapA!, false, args.mapA);
     gl.uniform2f(this.drawUniforms.u_mapB!, args.mapB[0], args.mapB[1]);
     gl.bindVertexArray(this.emptyVao);
+    const eBefore = gl.getError();
     gl.drawArrays(gl.POINTS, 0, this.particleCount);
+    const eAfter = gl.getError();
+    if (eBefore || eAfter) console.warn('IceFlow draw pass errors', { before: eBefore, after: eAfter, globe: Boolean(args.globe) });
     gl.bindVertexArray(null);
 
     // 3. composite the trail onto the default framebuffer
