@@ -1,0 +1,315 @@
+/**
+ * Map integration: MapLibre setup, viewport -> RP bounds, and the local
+ * Jacobian J = d(screen px) / d(RP m) used to convert glacier velocities
+ * (m/yr) into particle motion.
+ *
+ * The geometric core is pure (no MapLibre) and unit-testable:
+ *  - `screenJacobian` fits the 2x2 affine map from a set of RP->screen pairs
+ *    by least squares (MapLibre's transform is Mercator, so over a small
+ *    viewport the composition Mercator(3413(x)) is almost affine; the fit
+ *    absorbs the curvature far better than a forward-difference at center).
+ *  - `clipAffine` converts that px/screen Jacobian into the affine used by
+ *    the shaders (clip.xy = A * rp + b).
+ *
+ * MapLibre itself is only touched in `createMap`, and tile failures are
+ * tolerated: the map renders a plain background color and the particle layer
+ * keeps working on top.
+ */
+
+import type { BBox, XY } from '../data/projection';
+import {
+  lonLatToMercator,
+  mercatorToLonLat,
+  x3413ToLonLat,
+  lonLatTo3413,
+} from '../data/projection';
+
+/** A screen-space point in CSS pixels, origin top-left, y down. */
+export interface ScreenPoint {
+  x: number;
+  y: number;
+}
+
+/** 2x2 matrix in row-major order [[m00, m01], [m10, m11]]. */
+export type Mat2 = [[number, number], [number, number]];
+
+export interface Affine2 {
+  /** Linear part: screen = A * rp + b. */
+  a: Mat2;
+  b: [number, number];
+}
+
+/**
+ * Least-squares affine fit screen ≈ A * rp + b from paired samples.
+ * Returns the Jacobian A (px per metre) and offset b.
+ */
+export function fitAffine(samples: { rp: XY; screen: ScreenPoint }[]): Affine2 {
+  if (samples.length < 3) throw new Error('fitAffine needs at least 3 samples');
+  // Normalize RP coordinates around their centroid for conditioning.
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  for (const s of samples) {
+    cx += s.rp.x;
+    cy += s.rp.y;
+    sx += s.screen.x;
+    sy += s.screen.y;
+  }
+  const n = samples.length;
+  cx /= n;
+  cy /= n;
+  sx /= n;
+  sy /= n;
+
+  // Solve for each screen axis independently: d = A * (rp - c).
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  let bxs = 0;
+  let bys = 0;
+  let bxd = 0;
+  let byd = 0;
+  for (const s of samples) {
+    const dx = s.rp.x - cx;
+    const dy = s.rp.y - cy;
+    const ex = s.screen.x - sx;
+    const ey = s.screen.y - sy;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+    bxs += dx * ex;
+    bys += dy * ex;
+    bxd += dx * ey;
+    byd += dy * ey;
+  }
+  const det = sxx * syy - sxy * sxy;
+  if (Math.abs(det) < 1e-12) throw new Error('degenerate RP sample geometry');
+  // A = [ sxx sxy; sxy syy ]^-1 * [ b_s ]
+  // x row: (a00, a01) from bxs/bys; y row: (a10, a11) from bxd/byd.
+  const a00 = (syy * bxs - sxy * bys) / det;
+  const a01 = (-sxy * bxs + sxx * bys) / det;
+  const a10 = (syy * bxd - sxy * byd) / det;
+  const a11 = (-sxy * bxd + sxx * byd) / det;
+  const a: Mat2 = [
+    [a00, a01],
+    [a10, a11],
+  ];
+  return {
+    a,
+    b: [sx - (a00 * cx + a01 * cy), sy - (a10 * cx + a11 * cy)],
+  };
+}
+
+/**
+ * Convert a screen-pixel affine (origin top-left, y down) to the clip-space
+ * affine the shaders use (NDC, y up). Width/height are in CSS pixels.
+ */
+export function clipAffine(screen: Affine2, width: number, height: number): Affine2 {
+  // px -> clip: x' = 2x/w - 1 ; y' = 1 - 2y/h
+  // screen = A rp + b  =>  clip = S A rp + (S b + t),  S = diag(2/w, -2/h)
+  const [ax, ay] = screen.b;
+  const a: Mat2 = [
+    [(2 / width) * screen.a[0][0], (2 / width) * screen.a[0][1]],
+    [(-2 / height) * screen.a[1][0], (-2 / height) * screen.a[1][1]],
+  ];
+  return { a, b: [(2 / width) * ax - 1, 1 - (2 / height) * ay] };
+}
+
+/** Flatten a Mat2 into the column-major Float32Array WebGL expects. */
+export function mat2ToGL(m: Mat2): Float32Array {
+  return new Float32Array([m[0][0], m[1][0], m[0][1], m[1][1]]);
+}
+
+/** Scale of the Jacobian: geometric mean px per metre. */
+export function jacobianScale(a: Mat2): number {
+  return Math.sqrt(Math.abs(a[0][0] * a[1][1] - a[0][1] * a[1][0]));
+}
+
+/**
+ * RP bbox covering the current viewport. Unprojects the four screen corners,
+ * converts to 3413, and pads by a margin (default 10%) so particles near the
+ * edge have data.
+ */
+export function viewportRPBounds(
+  unproject: (p: ScreenPoint) => { lon: number; lat: number },
+  width: number,
+  height: number,
+  pad = 0.1,
+): BBox | null {
+  const corners: ScreenPoint[] = [
+    { x: 0, y: 0 },
+    { x: width, y: 0 },
+    { x: 0, y: height },
+    { x: width, y: height },
+    { x: width / 2, y: height / 2 },
+  ];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of corners) {
+    const { lon, lat } = unproject(c);
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+    // Beyond the poles the stereographic projection wraps around; clamp.
+    const clampedLat = Math.max(-89.9, Math.min(89.9, lat));
+    const p = lonLatTo3413(lon, clampedLat);
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x);
+    maxY = Math.max(maxY, p.y);
+  }
+  if (!Number.isFinite(minX)) return null;
+  const dx = (maxX - minX) * pad;
+  const dy = (maxY - minY) * pad;
+  return { minX: minX - dx, minY: minY - dy, maxX: maxX + dx, maxY: maxY + dy };
+}
+
+/**
+ * Build the screen-space Jacobian from MapLibre-like callbacks.
+ *
+ * @param unproject screen point -> lon/lat
+ * @param project   lon/lat -> screen point
+ */
+export function buildJacobian(
+  unproject: (p: ScreenPoint) => { lon: number; lat: number },
+  project: (p: { lon: number; lat: number }) => ScreenPoint,
+  width: number,
+  height: number,
+  samples = 5,
+): Affine2 | null {
+  const pts: { rp: XY; screen: ScreenPoint }[] = [];
+  for (let j = 0; j < samples; j++) {
+    for (let i = 0; i < samples; i++) {
+      const sp = { x: ((i + 0.5) / samples) * width, y: ((j + 0.5) / samples) * height };
+      const { lon, lat } = unproject(sp);
+      if (!Number.isFinite(lon) || !Number.isFinite(lat) || lat > 89.5 || lat < -89.5) continue;
+      const rp = lonLatTo3413(lon, lat);
+      const back = project({ lon, lat });
+      pts.push({ rp, screen: back });
+    }
+  }
+  if (pts.length < 3) return null;
+  try {
+    return fitAffine(pts);
+  } catch {
+    return null;
+  }
+}
+
+/** Convert a lon/lat point to a Web-Mercator pixel at a given zoom. */
+export function lonLatToMercatorPx(lon: number, lat: number, zoom: number): XY {
+  const m = lonLatToMercator(lon, lat);
+  const world = 512 * Math.pow(2, zoom);
+  const x = ((m.x + Math.PI * 6378137) / (2 * Math.PI * 6378137)) * world;
+  const y = ((Math.PI * 6378137 - m.y) / (2 * Math.PI * 6378137)) * world;
+  return { x, y };
+}
+
+/** Inverse of lonLatToMercatorPx. */
+export function mercatorPxToLonLat(x: number, y: number, zoom: number): { lon: number; lat: number } {
+  const world = 512 * Math.pow(2, zoom);
+  const mx = (x / world) * (2 * Math.PI * 6378137) - Math.PI * 6378137;
+  const my = Math.PI * 6378137 - (y / world) * (2 * Math.PI * 6378137);
+  return mercatorToLonLat(mx, my);
+}
+
+/**
+ * Reference Mercator-pixel callbacks (zoom map, no rotation) used when
+ * MapLibre is unavailable or as the pure implementation the map wrapper
+ * delegates to.
+ */
+export function mercatorScreenCallbacks(center: { lon: number; lat: number }, zoom: number, width: number, height: number) {
+  const c = lonLatToMercatorPx(center.lon, center.lat, zoom);
+  const unproject = (p: ScreenPoint) => mercatorPxToLonLat(p.x - width / 2 + c.x, p.y - height / 2 + c.y, zoom);
+  const project = (p: { lon: number; lat: number }) => {
+    const m = lonLatToMercatorPx(p.lon, p.lat, zoom);
+    return { x: m.x - c.x + width / 2, y: m.y - c.y + height / 2 };
+  };
+  return { unproject, project };
+}
+
+/**
+ * Create the MapLibre map. If the module or the style fails to load, resolves
+ * with `null` and the app draws a plain background instead.
+ *
+ * The basemap style is a minimal inline style with a solid background, so
+ * there are no external tile dependencies by default; a real basemap can be
+ * passed in later. This keeps the sandbox (no tile access) and offline use
+ * working identically.
+ */
+export async function createMap(container: HTMLElement, center: { lon: number; lat: number }, zoom: number): Promise<{
+  map: import('maplibre-gl').Map;
+  mod: typeof import('maplibre-gl');
+} | null> {
+  try {
+    const mod = await import('maplibre-gl');
+    const map = new mod.Map({
+      container,
+      center: [center.lon, center.lat],
+      zoom,
+      style: {
+        version: 8,
+        sources: {},
+        layers: [
+          {
+            id: 'background',
+            type: 'background',
+            paint: { 'background-color': '#0a1420' },
+          },
+        ],
+      },
+      attributionControl: false,
+      interactive: true,
+    });
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (result: { map: import('maplibre-gl').Map; mod: typeof import('maplibre-gl') } | null) => {
+        if (!settled) {
+          settled = true;
+          resolve(result);
+        }
+      };
+      map.once('load', () => done({ map, mod }));
+      map.once('error', () => {
+        // Style/tile errors are non-fatal: keep the map if it exists.
+        if (map.loaded()) done({ map, mod });
+        else done(null);
+      });
+      // Fallback if neither fires quickly (headless / no GL in the browser).
+      setTimeout(() => done(map.loaded() ? { map, mod } : null), 8000);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Convert a MapLibre map to the Jacobian at the current viewport. */
+export function mapJacobian(
+  map: import('maplibre-gl').Map,
+  PointCtor: typeof import('maplibre-gl').Point,
+  LngLatCtor: typeof import('maplibre-gl').LngLat,
+): Affine2 | null {
+  const t = map.transform;
+  const width = map.getCanvas().clientWidth;
+  const height = map.getCanvas().clientHeight;
+  const unproject = (p: ScreenPoint) => {
+    const ll = t.screenPointToLocation(new PointCtor(p.x, p.y));
+    return { lon: ll.lng, lat: ll.lat };
+  };
+  const project = (p: { lon: number; lat: number }) => {
+    const sp = t.locationToScreenPoint(new LngLatCtor(p.lon, p.lat));
+    return { x: sp.x, y: sp.y };
+  };
+  return buildJacobian(unproject, project, width, height);
+}
+
+/** Convenience: lon/lat -> RP for callers. */
+export function toRP(lon: number, lat: number): XY {
+  return lonLatTo3413(lon, lat);
+}
+
+/** Convenience: RP -> lon/lat for callers. */
+export function fromRP(x: number, y: number): { lon: number; lat: number } {
+  return x3413ToLonLat(x, y);
+}
