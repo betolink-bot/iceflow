@@ -137,6 +137,8 @@ export async function startApp(): Promise<void> {
   // --- field loading ----------------------------------------------------
   const fieldCache = new FieldCache();
   let field: VectorField | null = null;
+  /** True while the map is moving: the screen-space trails would smear. */
+  let mapMoving = false;
   let fieldTexture: WebGLTexture | null = null;
   let rebuildTimer: number | undefined;
   let requestId = 0;
@@ -328,7 +330,19 @@ export async function startApp(): Promise<void> {
   if (map) {
     let lastZoom = view.zoom;
     let lastBBox = currentViewport();
+    // Trail buffers live in screen space: while the globe moves they would
+    // smear stale streaks across the new view (the "smudging" artifact), so
+    // the animation freezes during movement and clears once it settles.
+    map.on('movestart', () => {
+      mapMoving = true;
+    });
+    map.on('move', () => {
+      mapMoving = true;
+    });
     map.on('moveend', () => {
+      mapMoving = false;
+      // Drop the stale screen-space trails; particles respawn in the new view.
+      renderer.clear();
       const bbox = currentViewport();
       const zoomChanged = Math.abs(map.getZoom() - lastZoom) > ZOOM_THRESHOLD;
       let moved = zoomChanged;
@@ -343,6 +357,9 @@ export async function startApp(): Promise<void> {
         lastZoom = map.getZoom();
         lastBBox = bbox;
         scheduleRebuild();
+      } else {
+        // Small pan: the field still covers the view; just re-seed.
+        respawn();
       }
     });
   }
@@ -354,7 +371,7 @@ export async function startApp(): Promise<void> {
     last = now;
     requestAnimationFrame(frame);
     const uniforms = fieldUniforms();
-    if (settings.paused || !uniforms || !fieldTexture) return;
+    if (settings.paused || mapMoving || !uniforms || !fieldTexture) return;
     const j = currentJacobian();
     if (!j) return;
     simulation.step({
