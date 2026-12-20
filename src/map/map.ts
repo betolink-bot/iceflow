@@ -293,8 +293,10 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
       // here would disable viewport-driven field rebuilds.
       map.once('error', () => done({ map, mod }));
       // Fallback if neither fires quickly (globe projection can defer the
-      // 'load' event): keep the map if its style is up, else drop it.
-      setTimeout(() => done(map.isStyleLoaded() ? { map, mod } : null), 8000);
+      // 'load' event): keep the map anyway. Its events (move/zoom) still fire
+      // later, which is what viewport-driven field rebuilds depend on; if the
+      // style never loads the map just shows a plain background.
+      setTimeout(() => done({ map, mod }), 8000);
     });
   } catch {
     return null;
