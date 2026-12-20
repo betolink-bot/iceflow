@@ -2,9 +2,12 @@
  * Log-scaled magnitude color ramp shared by the WebGL shader and the UI legend.
  *
  * The ramp maps speed (m/yr) to color on a log scale between `min` and `max`
- * (default 1..3000 m/yr), clamped at both ends. The stops must match
- * `colorRampGradient` in particles/shaders/common.glsl.ts; the test suite
- * checks the GLSL gradient table against this one.
+ * (default 100..3000 m/yr), clamped at both ends. Speeds below `min` are not
+ * drawn at all (the speed floor), so the ramp's low end coincides with the
+ * lowest speed that can produce a particle.
+ *
+ * The stops must match `colorRampGradient` in particles/shaders/common.glsl.ts;
+ * the test suite checks the GLSL gradient table against this one.
  */
 
 export interface RampStop {
@@ -13,6 +16,18 @@ export interface RampStop {
   /** RGB in [0, 1]. */
   color: [number, number, number];
 }
+
+/**
+ * Default speed floor (m/yr): slower ice is treated as NoData. 100 m/yr is
+ * well above ITS_LIVE's formal error for the 120 m mosaic (tens of m/yr on
+ * slow ice) and below the speed of all but the slowest outlet glaciers, so it
+ * hides stagnant ice without cutting real flow.
+ */
+export const DEFAULT_SPEED_FLOOR = 100;
+/** Default upper end of the color scale (m/yr). */
+export const DEFAULT_SPEED_CAP = 3000;
+/** Floor values offered by the UI (m/yr). */
+export const SPEED_FLOORS = [10, 25, 50, 100, 200, 500] as const;
 
 /** Blue -> cyan -> green -> yellow -> orange -> magenta, log-spaced. */
 export const RAMP_STOPS: RampStop[] = [
@@ -26,14 +41,22 @@ export const RAMP_STOPS: RampStop[] = [
 ];
 
 /** Map speed (m/yr) to normalized ramp position t in [0, 1], log scale. */
-export function speedToT(speed: number, min = 1, max = 3000): number {
+export function speedToT(
+  speed: number,
+  min = DEFAULT_SPEED_FLOOR,
+  max = DEFAULT_SPEED_CAP,
+): number {
   if (!(speed > 0) || !(min > 0) || !(max > min)) return 0;
   const t = Math.log(Math.max(min, Math.min(max, speed)) / min) / Math.log(max / min);
   return Math.max(0, Math.min(1, t));
 }
 
 /** Inverse of speedToT: t in [0, 1] -> speed in m/yr. */
-export function tToSpeed(t: number, min = 1, max = 3000): number {
+export function tToSpeed(
+  t: number,
+  min = DEFAULT_SPEED_FLOOR,
+  max = DEFAULT_SPEED_CAP,
+): number {
   const tc = Math.max(0, Math.min(1, t));
   return min * Math.pow(max / min, tc);
 }
@@ -69,13 +92,34 @@ export function rampCssColor(t: number): string {
 }
 
 /** CSS linear-gradient for the legend bar (log scale, left = min). */
-export function rampCssGradient(min = 1, max = 3000, steps = 12): string {
+export function rampCssGradient(steps = 12): string {
   const parts: string[] = [];
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     parts.push(`${rampCssColor(t)} ${(t * 100).toFixed(1)}%`);
   }
-  void min;
-  void max;
   return `linear-gradient(to right, ${parts.join(', ')})`;
+}
+
+/** Compact human label for a speed, e.g. 100 -> "100", 3000 -> "3k". */
+export function formatSpeed(speed: number): string {
+  if (speed >= 1000) {
+    const k = speed / 1000;
+    return `${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+  }
+  return `${Math.round(speed)}`;
+}
+
+/**
+ * Tick speeds for a log ramp over [min, max]: powers of ten inside the range
+ * plus both endpoints, de-duplicated and sorted. Kept small (<= ~6 ticks) so
+ * the labels never crowd.
+ */
+export function rampTicks(min = DEFAULT_SPEED_FLOOR, max = DEFAULT_SPEED_CAP): number[] {
+  const ticks = new Set<number>([min, max]);
+  for (let p = Math.ceil(Math.log10(min)); p <= Math.floor(Math.log10(max)); p++) {
+    const v = Math.pow(10, p);
+    if (v > min && v < max) ticks.add(v);
+  }
+  return [...ticks].sort((a, b) => a - b);
 }

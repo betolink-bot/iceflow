@@ -6,20 +6,41 @@
  * workers are unavailable.
  */
 
-import { buildVectorField, resampleVectorField } from './vector-field';
+import { applySpeedFloor, buildVectorField, resampleVectorField } from './vector-field';
 import type { VectorField } from './vector-field';
 import type { RawComponents } from './itslive/types';
+
+export interface FieldBuildOptions {
+  /**
+   * Speed floor (m/yr): cells slower than this are masked out, exactly like
+   * NoData. Applied after final resampling so mask = valid AND |V| >= floor
+   * holds for the field the shaders actually sample.
+   */
+  speedFloor?: number;
+}
 
 /**
  * Build a VectorField from raw components, then resample it to the requested
  * display resolution. The raw read is at `outW x outH` already (the COG
  * reader resamples server-side), but this guarantees the final dimensions and
  * recomputes magnitude from the final components.
+ *
+ * The speed floor is applied *after* resampling: resampling weights by the
+ * validity mask, and a sub-floor cell must not leak its velocity into a valid
+ * neighbour's bilinear average.
  */
-export function fieldFromComponents(raw: RawComponents, targetW: number, targetH: number): VectorField {
+export function fieldFromComponents(
+  raw: RawComponents,
+  targetW: number,
+  targetH: number,
+  opts: FieldBuildOptions = {},
+): VectorField {
   const base = buildVectorField(raw);
-  if (base.width === targetW && base.height === targetH) return base;
-  return resampleVectorField(base, targetW, targetH);
+  const field =
+    base.width === targetW && base.height === targetH
+      ? base
+      : resampleVectorField(base, targetW, targetH);
+  return applySpeedFloor(field, opts.speedFloor ?? 0);
 }
 
 /** Interleave vx/vy/mask into the RGBA32F layout the shaders sample. */

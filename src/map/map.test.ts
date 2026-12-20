@@ -9,13 +9,16 @@ import {
   buildJacobian,
   clipAffine,
   fitAffine,
+  fromRP,
   jacobianScale,
   lonLatToMercatorPx,
   mat2ToGL,
   mercatorPxToLonLat,
   mercatorScreenCallbacks,
+  toRP,
   viewportRPBounds,
 } from './map';
+import { createCrs } from '../data/crs';
 
 describe('fitAffine', () => {
   it('recovers an exact affine map', () => {
@@ -139,5 +142,57 @@ describe('buildJacobian', () => {
     const j = buildJacobian(unproject, project, 1200, 800);
     expect(j).not.toBeNull();
     expect(jacobianScale(j!.a)).toBeGreaterThan(0);
+  });
+});
+
+describe('RP -> lon/lat -> mercator round trip', () => {
+  // RP metres are the region's projected CRS; the shader draw needs normalized
+  // web mercator [0,1]^2 (the mercator LUT), so check the whole chain against
+  // MapLibre's own MercatorCoordinate.
+  const samples = [
+    { x: -300_000, y: -2_300_000 },
+    { x: 0, y: 0 },
+    { x: 450_000, y: 1_200_000 },
+  ];
+
+  async function maplibreMercator() {
+    const mod = await import('maplibre-gl');
+    return mod.default.MercatorCoordinate;
+  }
+
+  it('matches MapLibre MercatorCoordinate for EPSG:3413', async () => {
+    const MercatorCoordinate = await maplibreMercator();
+    const crs = createCrs(3413);
+    for (const rp of samples) {
+      const { lon, lat } = fromRP(rp.x, rp.y, crs);
+      const ml = MercatorCoordinate.fromLngLat([lon, lat]);
+      const px = lonLatToMercatorPx(lon, lat, 0);
+      // MercatorCoordinate is normalized [0,1]^2; the pixel helper uses a
+      // 512 px world at zoom 0.
+      expect(px.x / 512).toBeCloseTo(ml.x, 6);
+      expect(px.y / 512).toBeCloseTo(ml.y, 6);
+    }
+  });
+
+  it('matches MapLibre MercatorCoordinate for a UTM region (EPSG:32610)', async () => {
+    const MercatorCoordinate = await maplibreMercator();
+    const crs = createCrs(32610);
+    for (const rp of samples) {
+      const { lon, lat } = fromRP(rp.x, rp.y, crs);
+      const ml = MercatorCoordinate.fromLngLat([lon, lat]);
+      const px = lonLatToMercatorPx(lon, lat, 0);
+      expect(px.x / 512).toBeCloseTo(ml.x, 6);
+      expect(px.y / 512).toBeCloseTo(ml.y, 6);
+    }
+  });
+
+  it('round trips RP -> lon/lat -> RP', () => {
+    const crs = createCrs(3413);
+    for (const rp of samples) {
+      const { lon, lat } = fromRP(rp.x, rp.y, crs);
+      const back = toRP(lon, lat, crs);
+      expect(back.x).toBeCloseTo(rp.x, 3);
+      expect(back.y).toBeCloseTo(rp.y, 3);
+    }
   });
 });

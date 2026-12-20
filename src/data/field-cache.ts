@@ -19,6 +19,8 @@ export interface FieldCacheRequest {
   bbox: BBox;
   width: number;
   height: number;
+  /** Speed floor (m/yr) the field was built with; part of the cache key. */
+  speedFloor?: number;
 }
 
 /** Quantize a bbox to ~1 m so equivalent viewports share a cache entry. */
@@ -34,7 +36,7 @@ export function quantizeBBox(bbox: BBox, quantum = 1): BBox {
 
 export function fieldCacheKey(req: FieldCacheRequest): FieldCacheKey {
   const b = quantizeBBox(req.bbox);
-  return `${req.datasetId}|${req.regionId}|${b.minX},${b.minY},${b.maxX},${b.maxY}|${req.width}x${req.height}`;
+  return `${req.datasetId}|${req.regionId}|${b.minX},${b.minY},${b.maxX},${b.maxY}|${req.width}x${req.height}|f${req.speedFloor ?? 0}`;
 }
 
 export class FieldCache {

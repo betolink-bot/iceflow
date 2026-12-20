@@ -71,8 +71,31 @@ export function computeMagnitude(
   return out;
 }
 
+/**
+ * Apply a speed floor in place: a cell is valid only when it was valid AND
+ * |V| >= floor. Magnitude is recomputed from the components, so
+ * mask = valid pixel AND |V| >= floor always holds afterwards. A floor of 0
+ * (or less) is a no-op.
+ */
+export function applySpeedFloor(field: VectorField, floor: number): VectorField {
+  if (!(floor > 0)) return field;
+  let validCount = 0;
+  for (let i = 0; i < field.mask.length; i++) {
+    const m = Math.hypot(field.vx[i] ?? 0, field.vy[i] ?? 0);
+    if (field.mask[i] && m >= floor) {
+      field.magnitude[i] = m;
+      validCount++;
+    } else {
+      field.mask[i] = 0;
+      field.magnitude[i] = 0;
+    }
+  }
+  field.validCount = validCount;
+  return field;
+}
+
 /** Assemble a VectorField from raw components (mask + magnitude). */
-export function buildVectorField(raw: RawComponents): VectorField {
+export function buildVectorField(raw: RawComponents, opts: { speedFloor?: number } = {}): VectorField {
   const { vx, vy, width, height, bbox, noData } = raw;
   if (vx.length !== width * height || vy.length !== width * height) {
     throw new Error(
@@ -83,7 +106,8 @@ export function buildVectorField(raw: RawComponents): VectorField {
   const magnitude = computeMagnitude(vx, vy, mask);
   let validCount = 0;
   for (let i = 0; i < mask.length; i++) validCount += mask[i] ?? 0;
-  return { width, height, vx, vy, magnitude, mask, bbox, validCount };
+  const field: VectorField = { width, height, vx, vy, magnitude, mask, bbox, validCount };
+  return applySpeedFloor(field, opts.speedFloor ?? 0);
 }
 
 /**

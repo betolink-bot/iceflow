@@ -2,7 +2,7 @@
  * Particle state-update shaders (GPU ping-pong).
  *
  * State texture: RGBA32F, one texel per particle:
- *   r, g = position in RP metres (EPSG:3413 x, y)
+ *   r, g = position in the region CRS metres (RP)
  *   b    = age in seconds (for respawn staggering)
  *   a    = last sampled speed (m/yr), used for trail color
  *
@@ -15,7 +15,7 @@
  * removed in favour of the overloaded `texture()`.
  */
 
-import { GLSL_COMMON } from './common.glsl';
+import { GLSL_COMMON, GLSL_GLOBE } from './common.glsl';
 
 export const SIM_VERT = /* glsl */ `#version 300 es
 in vec2 a_pos;
@@ -50,15 +50,16 @@ vec2 hash22(vec2 p) {
 /**
  * Integration pass.
  *
- * FORMULA (m/yr -> px/s):
+ * FORMULA (m/yr -> m/s):
  *   dRP/dt = V(rp) * yearsPerSecond          [m/yr * yr/s = m/s]
- *   dpx/dt = J * dRP/dt                       [J = d(screen px)/d(RP m)]
  *
- * Particles are integrated in RP space; the map affine J (computed on the
- * CPU from the map transform) converts RP to clip space at draw time, so
- * screen motion equals J * dRP implicitly. Velocity is never treated as
- * pixels: the raw m/yr value is only ever multiplied by yearsPerSecond and
- * integrated in metres.
+ * Particles are integrated in RP space (metres of the region CRS); the map
+ * projection is applied only at draw time, so screen motion follows the map
+ * exactly and the physics never depends on the camera.
+ *
+ * The speed floor is baked into the field mask (mask = valid AND |V| >=
+ * floor), so the kill/respawn condition below covers both NoData and
+ * sub-floor speeds with the same path.
  */
 export const SIM_FRAG = /* glsl */ `#version 300 es
 ${GLSL_COMMON}
@@ -100,9 +101,10 @@ void main() {
   // Sample the field at the particle position.
   vec3 s = sampleField(rpToFieldUV(rp));
 
-  // Kill + respawn when outside valid data or too old. The new position is
-  // sampled from the current mask, so particles never restart on NoData and
-  // trails cannot connect across invalid regions.
+  // Kill + respawn when outside valid data (NoData or below the speed
+  // floor) or too old. The new position is sampled from the current mask,
+  // so particles never restart below the floor and trails cannot connect
+  // across invalid regions.
   if (s.z <= 0.0 || age > u_maxAge) {
     outState = respawn(texel);
     return;
@@ -123,8 +125,9 @@ void main() {
 
 /**
  * Spawn pass: generates initial particle positions by rejection sampling.
- * A candidate is accepted only where the field mask is 1. Runs once per
- * (re)spawn configuration, not per frame.
+ * A candidate is accepted only where the field mask is 1 (valid pixel and
+ * speed at or above the floor). Runs once per (re)spawn configuration, not
+ * per frame.
  */
 export const SPAWN_FRAG = /* glsl */ `#version 300 es
 ${GLSL_COMMON}
@@ -155,10 +158,18 @@ void main() {
 
 /**
  * Vertex pass for drawing particles as points: reads state, converts RP to
- * clip space, colors by log speed. Used to draw into the trail FBO.
+ * clip space (globe matrix or affine fallback), colors by log speed.
+ * Used to draw into the trail FBO.
+ *
+ * Particles below the floor are parked outside the clip volume even if a
+ * stale state texel still carries them (belt and braces: the simulation
+ * already respawns them), so nothing below the floor is ever drawn.
  */
 export const DRAW_VERT = /* glsl */ `#version 300 es
 ${GLSL_COMMON}
+#ifdef GLOBE
+${GLSL_GLOBE}
+#endif
 uniform sampler2D u_state;
 uniform vec2 u_stateSize;   // particle state texture size (w, h)
 uniform float u_pointSize;
@@ -169,7 +180,17 @@ void main() {
   // Dead particles (respawn failed) sit at (0,0) with zero speed; park them
   // outside the clip volume instead of drawing a dot at the pole.
   bool dead = state.a <= 0.0 && state.rg == vec2(0.0);
-  gl_Position = dead ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(rpToClip(state.rg), 0.0, 1.0);
+  bool belowFloor = state.a < u_speedFloor;
+#ifdef GLOBE
+  bool hidden = rpBehindGlobe(state.rg);
+#else
+  bool hidden = false;
+#endif
+  if (dead || belowFloor || hidden) {
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+  } else {
+    gl_Position = vec4(rpToClip(state.rg), 0.0, 1.0);
+  }
   gl_PointSize = u_pointSize;
   v_color = rampColor(speedToT(state.a));
 }

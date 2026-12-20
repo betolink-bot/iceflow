@@ -2,33 +2,44 @@
  * Shared GLSL snippets for the particle simulation and trail rendering.
  *
  * Coordinate spaces used by the shaders:
- *  - RP space: EPSG:3413 metres (particles live here).
+ *  - RP space: the region's projected CRS metres (particles live here).
  *  - field UV:  [0,1]^2 across the vector-field texture (u east, v south).
- *  - clip space: WebGL NDC after the map transform uniforms are applied.
+ *  - mercator:  web-mercator [0,1]^2 (y south, MapLibre's convention).
+ *  - clip space: WebGL NDC.
  *
- * The map transform is a 2x3 affine matrix in RP metres:
- *   clip.xy = a * rp + b        (a: mat2, b: vec2)
- * which the map module computes per frame from MapLibre's transform, so no
- * per-particle CPU work is needed when the map moves.
+ * Two map paths are compiled into the draw shader:
+ *  - GLOBE: `rpToClip` samples a per-field mercator LUT (the CPU projects
+ *    every field texel through the region's exact CRS inverse), then applies
+ *    MapLibre's own globe projection matrix and horizon clipping. No CRS math
+ *    runs on the GPU, so any region CRS works with the same shader.
+ *  - affine fallback (no GLOBE define): `clip.xy = u_mapA * rp + u_mapB`,
+ *    a local affine fit used when the map transform isn't available.
  */
 
 export const GLSL_COMMON = /* glsl */ `
 precision highp float;
 precision highp sampler2D;
 
-// Field texture: r: vx m/yr, g: vy m/yr, b: mask (1 = valid)
+// Field texture: r: vx m/yr, g: vy m/yr, b: mask (1 = valid), a: magnitude
 uniform sampler2D u_vxvy;
 // Field geometry: bbox in RP metres of the vector-field texture.
 uniform vec4 u_fieldBBox;    // minX, minY, maxX, maxY
-// Map affine: clip.xy = u_mapA * rp + u_mapB  (rp in metres, y north-up)
+// Map affine (fallback path): clip.xy = u_mapA * rp + u_mapB  (rp in metres, y north-up)
 uniform mat2 u_mapA;
 uniform vec2 u_mapB;
 // Texture size of the field (texels).
 uniform vec2 u_fieldSize;
+// Speed scale: floor (m/yr) and cap (m/yr) of the log color ramp.
+uniform float u_speedFloor;
+uniform float u_speedCap;
 
-// Convert an RP point to clip space via the map affine.
+// Convert an RP point to clip space.
 vec2 rpToClip(vec2 rp) {
+#ifdef GLOBE
+  return rpToClipGlobe(rp);
+#else
   return u_mapA * rp + u_mapB;
+#endif
 }
 
 // Field UV in [0,1] for an RP point (u east, v south i.e. row 0 = north).
@@ -54,7 +65,7 @@ vec3 sampleField(vec2 uv) {
       vec2 tc = (i0 + off + 0.5) / u_fieldSize;
       float w = mix(1.0 - f.x, f.x, off.x) * mix(1.0 - f.y, f.y, off.y);
       if (w == 0.0) continue;
-      vec4 s = texture(u_vxvy, tc);   // r: vx, g: vy, b: mask
+      vec4 s = texture(u_vxvy, tc);   // r: vx, g: vy, b: mask, a: magnitude
       acc += vec3(s.r, s.g, 1.0) * (s.b * w);
       wsum += s.b * w;
     }
@@ -64,11 +75,11 @@ vec3 sampleField(vec2 uv) {
   return vec3(acc.rg / wsum, 1.0);
 }
 
-// Log-scaled speed -> t in [0,1], matching src/color-ramp.ts.
+// Log-scaled speed -> t in [0,1] over [floor, cap], matching src/color-ramp.ts.
 float speedToT(float speed) {
-  float lo = log(1.0);
-  float hi = log(3000.0);
-  return clamp((log(max(speed, 1.0)) - lo) / (hi - lo), 0.0, 1.0);
+  float lo = log(max(u_speedFloor, 1.0));
+  float hi = log(max(u_speedCap, u_speedFloor * 1.0001));
+  return clamp((log(max(speed, u_speedFloor)) - lo) / (hi - lo), 0.0, 1.0);
 }
 
 // Color ramp; stops must match RAMP_STOPS in src/color-ramp.ts.
@@ -90,3 +101,69 @@ vec3 rampColor(float t) {
 }
 `;
 
+/**
+ * Globe projection prelude. This replicates MapLibre's documented custom-layer
+ * recipe (maplibre-gl 5.24 `shaderData.vertexShaderPrelude` + uniforms from
+ * `transform.getProjectionDataForCustomLayer(true)`): `projectTile` takes web
+ * mercator [0,1] and returns clip space, with globe horizon clipping.
+ *
+ * RP -> mercator is a texture lookup: `u_mercator` is a per-field RG32F LUT
+ * filled on the CPU from the region's exact CRS inverse (src/data/crs.ts),
+ * so the shader is CRS-agnostic.
+ */
+export const GLSL_GLOBE = /* glsl */ `
+#define GLOBE
+#define PI 3.141592653589793
+uniform mat4 u_projection_matrix;          // mainMatrix (globe or mercator)
+uniform vec4 u_projection_tile_mercator_coords;
+uniform vec4 u_projection_clipping_plane;
+uniform float u_projection_transition;
+uniform mat4 u_projection_fallback_matrix;
+// Per-field mercator LUT: r = mercator x, g = mercator y (both ~[0,1]).
+uniform sampler2D u_mercator;
+
+// RP metres -> web mercator [0,1] (MapLibre convention: y south), by LUT.
+// The LUT is built on the field grid from the region's exact CRS inverse
+// (src/data/crs.ts), so no projection math runs on the GPU. Outside the field
+// the lookup is clamped to the edge texel.
+vec2 rpToMercator(vec2 rp) {
+  return texture(u_mercator, clamp(rpToFieldUV(rp), 0.0, 1.0)).rg;
+}
+
+// MapLibre globe prelude (verbatim logic, reduced to what particles use).
+vec3 projectToSphere(vec2 translatedPos) {
+  vec2 mercator_pos = u_projection_tile_mercator_coords.xy + u_projection_tile_mercator_coords.zw * translatedPos;
+  vec2 spherical;
+  spherical.x = mercator_pos.x * PI * 2.0 + PI;
+  spherical.y = 2.0 * atan(exp(PI - (mercator_pos.y * PI * 2.0))) - PI * 0.5;
+  float len = cos(spherical.y);
+  return vec3(sin(spherical.x) * len, sin(spherical.y), cos(spherical.x) * len);
+}
+
+float globeComputeClippingZ(vec3 spherePos) {
+  return (1.0 - (dot(spherePos, u_projection_clipping_plane.xyz) + u_projection_clipping_plane.w));
+}
+
+// Is the point on the far side of the globe (behind the horizon)?
+bool rpBehindGlobe(vec2 rp) {
+  vec3 spherePos = projectToSphere(rpToMercator(rp));
+  return dot(spherePos, u_projection_clipping_plane.xyz) < 0.0;
+}
+
+// RP -> clip, following MapLibre's projectTile (globe with mercator fallback).
+vec2 rpToClipGlobe(vec2 rp) {
+  vec2 merc = rpToMercator(rp);
+  vec3 spherePos = projectToSphere(merc);
+  vec4 globePosition = u_projection_matrix * vec4(spherePos, 1.0);
+  globePosition.z = globeComputeClippingZ(spherePos) * globePosition.w;
+  vec4 flatPosition = u_projection_fallback_matrix * vec4(merc, 0.0, 1.0);
+  if (u_projection_transition > 0.999) {
+    return globePosition.xy / globePosition.w;
+  }
+  const float z_globeness_threshold = 0.2;
+  vec4 result = globePosition;
+  result.z = mix(0.0, globePosition.z, clamp((u_projection_transition - z_globeness_threshold) / (1.0 - z_globeness_threshold), 0.0, 1.0));
+  result.xyw = mix(flatPosition.xyw, globePosition.xyw, u_projection_transition);
+  return result.xy / result.w;
+}
+`;

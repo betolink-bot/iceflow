@@ -3,10 +3,13 @@
  * Jacobian J = d(screen px) / d(RP m) used to convert glacier velocities
  * (m/yr) into particle motion.
  *
+ * RP is the current region's projected CRS metres (EPSG:3413, a UTM zone, ...),
+ * passed in as a `Crs`; the helpers default to 3413 for compatibility.
+ *
  * The geometric core is pure (no MapLibre) and unit-testable:
  *  - `screenJacobian` fits the 2x2 affine map from a set of RP->screen pairs
  *    by least squares (MapLibre's transform is Mercator, so over a small
- *    viewport the composition Mercator(3413(x)) is almost affine; the fit
+ *    viewport the composition Mercator(CRS(x)) is almost affine; the fit
  *    absorbs the curvature far better than a forward-difference at center).
  *  - `clipAffine` converts that px/screen Jacobian into the affine used by
  *    the shaders (clip.xy = A * rp + b).
@@ -20,9 +23,11 @@ import type { BBox, XY } from '../data/projection';
 import {
   lonLatToMercator,
   mercatorToLonLat,
-  x3413ToLonLat,
-  lonLatTo3413,
 } from '../data/projection';
+import type { Crs } from '../data/crs';
+import { createCrs } from '../data/crs';
+import type { LonLatBBox } from '../data/itslive/regions';
+import { lonRange, normalizeLonLatBBox } from '../data/itslive/regions';
 
 /** A screen-space point in CSS pixels, origin top-left, y down. */
 export interface ScreenPoint {
@@ -127,15 +132,48 @@ export function jacobianScale(a: Mat2): number {
 }
 
 /**
+ * Lon/lat bbox covering the current viewport (for region selection, which
+ * works in lon/lat because every region has its own CRS). Samples the four
+ * corners plus the edge midpoints and centre, so a viewport that crosses the
+ * antimeridian or a projection edge is still covered, and takes the smallest
+ * longitude arc spanning them (minLon > maxLon means it crosses 180).
+ */
+export function viewportLonLatBounds(
+  unproject: (p: ScreenPoint) => { lon: number; lat: number },
+  width: number,
+  height: number,
+): LonLatBBox | null {
+  const pts: { lon: number; lat: number }[] = [];
+  const xs = [0, width / 2, width];
+  const ys = [0, height / 2, height];
+  for (const y of ys) {
+    for (const x of xs) {
+      const ll = unproject({ x, y });
+      if (Number.isFinite(ll.lon) && Number.isFinite(ll.lat)) pts.push(ll);
+    }
+  }
+  if (pts.length === 0) return null;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const p of pts) {
+    minLat = Math.min(minLat, p.lat);
+    maxLat = Math.max(maxLat, p.lat);
+  }
+  const { minLon, maxLon } = lonRange(pts.map((p) => p.lon));
+  return normalizeLonLatBBox({ minLon, minLat, maxLon, maxLat });
+}
+
+/**
  * RP bbox covering the current viewport. Unprojects the four screen corners,
- * converts to 3413, and pads by a margin (default 10%) so particles near the
- * edge have data.
+ * converts to the region CRS, and pads by a margin (default 10%) so particles
+ * near the edge have data.
  */
 export function viewportRPBounds(
   unproject: (p: ScreenPoint) => { lon: number; lat: number },
   width: number,
   height: number,
   pad = 0.1,
+  crs: Crs = createCrs(3413),
 ): BBox | null {
   const corners: ScreenPoint[] = [
     { x: 0, y: 0 },
@@ -151,9 +189,9 @@ export function viewportRPBounds(
   for (const c of corners) {
     const { lon, lat } = unproject(c);
     if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
-    // Beyond the poles the stereographic projection wraps around; clamp.
+    // Beyond the poles the projection wraps around; clamp.
     const clampedLat = Math.max(-89.9, Math.min(89.9, lat));
-    const p = lonLatTo3413(lon, clampedLat);
+    const p = crs.forward(lon, clampedLat);
     minX = Math.min(minX, p.x);
     minY = Math.min(minY, p.y);
     maxX = Math.max(maxX, p.x);
@@ -170,6 +208,7 @@ export function viewportRPBounds(
  *
  * @param unproject screen point -> lon/lat
  * @param project   lon/lat -> screen point
+ * @param crs       region CRS the Jacobian is expressed in (default 3413)
  */
 export function buildJacobian(
   unproject: (p: ScreenPoint) => { lon: number; lat: number },
@@ -177,6 +216,7 @@ export function buildJacobian(
   width: number,
   height: number,
   samples = 5,
+  crs: Crs = createCrs(3413),
 ): Affine2 | null {
   const pts: { rp: XY; screen: ScreenPoint }[] = [];
   for (let j = 0; j < samples; j++) {
@@ -184,7 +224,7 @@ export function buildJacobian(
       const sp = { x: ((i + 0.5) / samples) * width, y: ((j + 0.5) / samples) * height };
       const { lon, lat } = unproject(sp);
       if (!Number.isFinite(lon) || !Number.isFinite(lat) || lat > 89.5 || lat < -89.5) continue;
-      const rp = lonLatTo3413(lon, lat);
+      const rp = crs.forward(lon, lat);
       const back = project({ lon, lat });
       pts.push({ rp, screen: back });
     }
@@ -371,6 +411,7 @@ export function mapJacobian(
   map: import('maplibre-gl').Map,
   PointCtor: typeof import('maplibre-gl').Point,
   LngLatCtor: typeof import('maplibre-gl').LngLat,
+  crs: Crs = createCrs(3413),
 ): Affine2 | null {
   const t = map.transform;
   const width = map.getCanvas().clientWidth;
@@ -392,15 +433,15 @@ export function mapJacobian(
       : t.locationToScreenPoint(new LngLatCtor(p.lon, p.lat));
     return { x: sp.x, y: sp.y };
   };
-  return buildJacobian(unproject, project, width, height);
+  return buildJacobian(unproject, project, width, height, 5, crs);
 }
 
 /** Convenience: lon/lat -> RP for callers. */
-export function toRP(lon: number, lat: number): XY {
-  return lonLatTo3413(lon, lat);
+export function toRP(lon: number, lat: number, crs: Crs = createCrs(3413)): XY {
+  return crs.forward(lon, lat);
 }
 
 /** Convenience: RP -> lon/lat for callers. */
-export function fromRP(x: number, y: number): { lon: number; lat: number } {
-  return x3413ToLonLat(x, y);
+export function fromRP(x: number, y: number, crs: Crs = createCrs(3413)): { lon: number; lat: number } {
+  return crs.inverse(x, y);
 }

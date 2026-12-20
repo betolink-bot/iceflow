@@ -17,11 +17,24 @@
 
 import { GlError, createFramebuffer, createFloatTexture, linkProgram, uniformLocations } from './gl';
 import { DRAW_FRAG, DRAW_VERT, FADE_FRAG, QUAD_VERT } from './shaders/simulation.glsl';
+import type { GlobeUniforms } from './simulation';
 
 export interface RendererOptions {
   width: number;
   height: number;
   particleCount: number;
+  /**
+   * Draw in the GLOBE path (MapLibre's real projection). When false the draw
+   * shader uses the affine fallback; the flag is fixed for the program's life
+   * because it selects a compile-time define.
+   */
+  globe?: boolean;
+}
+
+/** Uniform data for the GLOBE draw path, read from MapLibre every frame. */
+export interface GlobeDrawUniforms extends GlobeUniforms {
+  /** Per-field RG32F LUT: r = mercator x, g = mercator y in [0,1]. */
+  mercatorTexture: WebGLTexture;
 }
 
 export class TrailRenderer {
@@ -46,12 +59,29 @@ export class TrailRenderer {
     this.particleCount = opts.particleCount;
 
     this.fadeProgram = linkProgram(gl, QUAD_VERT, FADE_FRAG, 'fade');
-    this.drawProgram = linkProgram(gl, DRAW_VERT, DRAW_FRAG, 'draw');
+    this.drawProgram = linkProgram(
+      gl,
+      opts.globe ? `#define GLOBE\n${DRAW_VERT}` : DRAW_VERT,
+      DRAW_FRAG,
+      'draw',
+    );
     this.fadeUniforms = uniformLocations(gl, this.fadeProgram, ['u_prev', 'u_fade']);
-    this.drawUniforms = uniformLocations(gl, this.drawProgram, [
+    const drawNames = [
       'u_state', 'u_stateSize', 'u_pointSize',
       'u_vxvy', 'u_fieldBBox', 'u_mapA', 'u_mapB', 'u_fieldSize',
-    ]);
+      'u_speedFloor', 'u_speedCap',
+    ];
+    if (opts.globe) {
+      drawNames.push(
+        'u_mercator',
+        'u_projection_matrix',
+        'u_projection_tile_mercator_coords',
+        'u_projection_clipping_plane',
+        'u_projection_transition',
+        'u_projection_fallback_matrix',
+      );
+    }
+    this.drawUniforms = uniformLocations(gl, this.drawProgram, drawNames);
 
     const buf = gl.createBuffer();
     if (!buf) throw new GlError('Could not create quad buffer');
@@ -62,6 +92,10 @@ export class TrailRenderer {
     const vao = gl.createVertexArray();
     if (!vao) throw new GlError('Could not create VAO');
     this.emptyVao = vao;
+    // Mercator LUT sampler (GLOBE path): the unit is fixed, the texture is
+    // bound per field in render().
+    gl.useProgram(this.drawProgram);
+    gl.uniform1i(this.drawUniforms.u_mercator!, 2);
 
     this.trails = [
       createTrailTexture(gl, this.width, this.height),
@@ -107,8 +141,14 @@ export class TrailRenderer {
     field: { texture: WebGLTexture; bbox: [number, number, number, number]; width: number; height: number };
     mapA: Float32Array;
     mapB: [number, number];
+    speed: { floor: number; cap: number };
     fade: number;
     pointSize: number;
+    /**
+     * GLOBE path uniforms (matrix, horizon plane, mercator LUT). Required when
+     * the renderer was created with `globe: true`; ignored otherwise.
+     */
+    globe?: GlobeDrawUniforms | null;
   }): void {
     const gl = this.gl;
     const write = 1 - this.current;
@@ -139,6 +179,30 @@ export class TrailRenderer {
     gl.uniform1i(this.drawUniforms.u_vxvy!, 1);
     gl.uniform4f(this.drawUniforms.u_fieldBBox!, ...args.field.bbox);
     gl.uniform2f(this.drawUniforms.u_fieldSize!, args.field.width, args.field.height);
+    gl.uniform1f(this.drawUniforms.u_speedFloor!, args.speed.floor);
+    gl.uniform1f(this.drawUniforms.u_speedCap!, args.speed.cap);
+    if (args.globe) {
+      const g = args.globe;
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, g.mercatorTexture);
+      gl.uniformMatrix4fv(this.drawUniforms.u_projection_matrix!, false, g.mainMatrix);
+      gl.uniform4f(
+        this.drawUniforms.u_projection_tile_mercator_coords!,
+        g.tileMercatorCoords[0],
+        g.tileMercatorCoords[1],
+        g.tileMercatorCoords[2],
+        g.tileMercatorCoords[3],
+      );
+      gl.uniform4f(
+        this.drawUniforms.u_projection_clipping_plane!,
+        g.clippingPlane[0],
+        g.clippingPlane[1],
+        g.clippingPlane[2],
+        g.clippingPlane[3],
+      );
+      gl.uniform1f(this.drawUniforms.u_projection_transition!, g.projectionTransition);
+      gl.uniformMatrix4fv(this.drawUniforms.u_projection_fallback_matrix!, false, g.fallbackMatrix);
+    }
     gl.uniformMatrix2fv(this.drawUniforms.u_mapA!, false, args.mapA);
     gl.uniform2f(this.drawUniforms.u_mapB!, args.mapB[0], args.mapB[1]);
     gl.bindVertexArray(this.emptyVao);
@@ -185,6 +249,23 @@ export class TrailRenderer {
 
 /** Create a texture used as the vector field (RGBA32F, linear if supported). */
 export function createFieldTexture(
+  gl: WebGL2RenderingContext,
+  width: number,
+  height: number,
+  data: Float32Array,
+  linear = true,
+): WebGLTexture {
+  return createFloatTexture(gl, width, height, { linear, data });
+}
+
+/**
+ * Per-field mercator LUT (RG32F): texel (i, j) holds the web-mercator
+ * coordinates [0,1] of the centre of field texel (i, j), computed on the CPU
+ * from the region CRS inverse. The draw shader samples it at the field UV of a
+ * particle position, so RP -> mercator is exact for the region's CRS without
+ * any projection math in GLSL.
+ */
+export function createMercatorLutTexture(
   gl: WebGL2RenderingContext,
   width: number,
   height: number,

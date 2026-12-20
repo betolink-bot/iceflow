@@ -86,9 +86,13 @@ describe('shader sources', () => {
     expect(thresholds).toEqual(RAMP_STOPS.slice(1, -1).map((s) => s.t));
   });
 
-  it('maps the same speed range as speedToT in src/color-ramp.ts', () => {
+  it('uses the floor/cap uniforms so the shader matches speedToT in src/color-ramp.ts', () => {
     const c = code(GLSL_COMMON);
-    expect(c).toMatch(/log\(1\.0\)/);
-    expect(c).toMatch(/log\(3000\.0\)/);
+    // The range is no longer hardcoded: both ends come from uniforms.
+    expect(c).toMatch(/uniform float u_speedFloor;/);
+    expect(c).toMatch(/uniform float u_speedCap;/);
+    expect(c).toMatch(/log\(max\(u_speedFloor, 1\.0\)\)/);
+    expect(c).toMatch(/log\(max\(u_speedCap/);
+    expect(c).not.toMatch(/log\(3000\.0\)/);
   });
 });

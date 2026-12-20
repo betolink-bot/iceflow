@@ -37,6 +37,27 @@ export interface FieldUniforms {
   height: number;
 }
 
+/** Speed scale (m/yr) shared by the shader ramp and the runtime mask. */
+export interface SpeedScale {
+  floor: number;
+  cap: number;
+}
+
+/**
+ * Uniform data for the GLOBE draw path: MapLibre's projection matrices and
+ * horizon plane, as returned by `transform.getProjectionDataForCustomLayer`.
+ * Column-major 4x4 matrices.
+ */
+export interface GlobeUniforms {
+  mainMatrix: Float32Array;
+  fallbackMatrix: Float32Array;
+  clippingPlane: [number, number, number, number];
+  /** 0 = mercator, 1 = globe. */
+  projectionTransition: number;
+  /** Tile mercator mapping [x, y, scaleX, scaleY]; [0,0,1,1] for the world. */
+  tileMercatorCoords: [number, number, number, number];
+}
+
 export class ParticleSimulation {
   readonly gl: WebGL2RenderingContext;
   readonly size: { width: number; height: number };
@@ -64,9 +85,11 @@ export class ParticleSimulation {
     this.simUniforms = uniformLocations(gl, this.simProgram, [
       'u_state', 'u_dt', 'u_yearsPerSecond', 'u_seed', 'u_mode', 'u_maxAge',
       'u_vxvy', 'u_fieldBBox', 'u_mapA', 'u_mapB', 'u_fieldSize',
+      'u_speedFloor', 'u_speedCap',
     ]);
     this.spawnUniforms = uniformLocations(gl, this.spawnProgram, [
       'u_seed', 'u_maxAge', 'u_vxvy', 'u_fieldBBox', 'u_mapA', 'u_mapB', 'u_fieldSize',
+      'u_speedFloor', 'u_speedCap',
     ]);
 
     const buf = gl.createBuffer();
@@ -97,10 +120,16 @@ export class ParticleSimulation {
    * copy it into both state textures. Called on first load and whenever the
    * particle count changes; a field swap alone keeps the existing state.
    */
-  spawn(field: FieldUniforms, mapA: Float32Array, mapB: [number, number], maxAge: number): void {
+  spawn(
+    field: FieldUniforms,
+    mapA: Float32Array,
+    mapB: [number, number],
+    maxAge: number,
+    speed: SpeedScale,
+  ): void {
     const gl = this.gl;
     gl.useProgram(this.spawnProgram);
-    this.bindField(this.spawnUniforms, field, mapA, mapB);
+    this.bindField(this.spawnUniforms, field, mapA, mapB, 0, speed);
     gl.uniform1f(this.spawnUniforms.u_seed!, this.seed);
     gl.uniform1f(this.spawnUniforms.u_maxAge!, maxAge);
     gl.viewport(0, 0, this.size.width, this.size.height);
@@ -132,6 +161,7 @@ export class ParticleSimulation {
     field: FieldUniforms;
     mapA: Float32Array;
     mapB: [number, number];
+    speed: SpeedScale;
     dt: number;
     yearsPerSecond: number;
     maxAge: number;
@@ -143,7 +173,7 @@ export class ParticleSimulation {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.state[this.current]!);
     gl.uniform1i(this.simUniforms.u_state!, 0);
-    this.bindField(this.simUniforms, args.field, args.mapA, args.mapB, 1);
+    this.bindField(this.simUniforms, args.field, args.mapA, args.mapB, 1, args.speed);
     gl.uniform1f(this.simUniforms.u_dt!, args.dt);
     gl.uniform1f(this.simUniforms.u_yearsPerSecond!, args.yearsPerSecond);
     gl.uniform1f(this.simUniforms.u_seed!, this.seed + this.frame * 0.618);
@@ -162,6 +192,7 @@ export class ParticleSimulation {
     mapA: Float32Array,
     mapB: [number, number],
     unit = 0,
+    speed: SpeedScale = { floor: 0, cap: 3000 },
   ): void {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
@@ -171,6 +202,8 @@ export class ParticleSimulation {
     gl.uniform2f(uniforms.u_fieldSize!, field.width, field.height);
     gl.uniformMatrix2fv(uniforms.u_mapA!, false, mapA);
     gl.uniform2f(uniforms.u_mapB!, mapB[0], mapB[1]);
+    gl.uniform1f(uniforms.u_speedFloor!, speed.floor);
+    gl.uniform1f(uniforms.u_speedCap!, speed.cap);
   }
 
   private drawQuad(program: WebGLProgram): void {

@@ -1,27 +1,34 @@
 # IceFlow
 
-Browser-native particle visualization of the **ITS_LIVE** Greenland glacier
-surface-velocity mosaic. Velocity vectors are read on demand from the public
-Cloud-Optimized GeoTIFFs with HTTP range requests, resampled into an
-EPSG:3413 vector field, and animated as GPU particles on a WebGL2 canvas over
-a MapLibre map. There is no backend and no full-mosaic download.
+Browser-native particle visualization of the **ITS_LIVE** glacier
+surface-velocity mosaics. Velocity vectors are read on demand from the public
+Cloud-Optimized GeoTIFFs with HTTP range requests, resampled into a vector field
+in each region's own projected CRS, and animated as GPU particles on a WebGL2
+canvas over a MapLibre globe. There is no backend and no full-mosaic download.
+
+The 16 RGI regions of the ITS_LIVE 120 m velocity mosaic are catalogued. Each
+COG is in a different CRS (Arctic stereographic, Antarctic stereographic, several
+UTM zones); nothing assumes EPSG:3413. The CRS, grid, origin and NoData value are
+read from each file's headers at open time.
 
 ## Architecture
 
 ```
 src/
-  app.ts                  wiring: map, field loading, particles, animation loop
+  app.ts                  wiring: map, region selection, particles, animation loop
   main.ts                 entry point
-  color-ramp.ts           log-scaled speed -> color (shared by GLSL + legend)
+  color-ramp.ts           log-scaled speed -> color over [floor, cap] (GLSL + legend)
   data/
-    projection.ts         explicit EPSG:3413 <-> EPSG:4326 (Snyder formulas)
-    vector-field.ts       VectorField: mask, magnitude, bilinear resampling
-    field-cache.ts        pixel-budget LRU of built fields
+    crs.ts                generic CRS (EPSG -> proj4-style defs), createCrs()
+    projection.ts         EPSG:3413 <-> EPSG:4326, mercator helpers, grid windows
+    vector-field.ts       VectorField: mask (NoData AND speed floor), magnitude
+    field-cache.ts        pixel-budget LRU of built fields (keyed by speed floor)
     field-builder.ts      raw components -> VectorField -> RGBA texture data
     itslive/
-      catalog.ts          dataset + region descriptors (URLs, NoData, CRS)
+      catalog.ts          the 16 RGI regions (URLs, NoData, units)
+      regions.ts          viewport bbox -> region selection, coverage tests
       cog-reader.ts       remote COG reader (range reads, overviews, LRU)
-      adapter.ts          viewport bbox -> raster window -> vx/vy window
+      adapter.ts          viewport bbox -> raster window -> vx/vy window (CRS-agnostic)
       types.ts            shared raw component type
       errors.ts           typed COG errors
   workers/
@@ -34,6 +41,7 @@ src/
     shaders/              GLSL ES 3.00 sources (common, simulation, draw)
   map/
     map.ts                MapLibre setup, viewport -> RP bounds, Jacobian
+    globe.ts              MapLibre globe projection data -> shader uniforms
   ui/
     controls.ts           DOM controls, status line, legend
     styles.css
@@ -41,45 +49,84 @@ src/
 
 ### Data path
 
-1. **Viewport -> bbox.** The current map viewport corners are unprojected to
-   lon/lat and converted to EPSG:3413 metres
-   (`WGS 84 / NSIDC Sea Ice Polar Stereographic North`), producing a bbox.
-2. **bbox -> window.** The bbox is converted to a pixel window of the 120 m
-   mosaic grid (13333 x 23334) and clamped to the raster.
-3. **Window -> COG read.** `RemoteCog` opens each GeoTIFF once (memoized by
-   URL) and reads only the requested window. It picks the internal overview
-   IFD whose resolution best matches the output size, so a zoomed-out view reads
-   overview tiles instead of full-resolution ones. Decoded tiles are kept in an
-   LRU; the byte-level block cache inside geotiff is bounded too.
-4. **Components -> field.** `vx` and `vy` are read for the same window (the
-   `v` raster is never read at runtime). NoData (`-32767`), NaN and Infinity are
-   masked, and a **NoData-aware bilinear** resample produces the display grid
-   (256/512/1024, default 512). Magnitude is `hypot(vx, vy)`.
-5. **Field -> texture.** The field is uploaded as an RGBA32F texture
-   (`vx`, `vy`, mask, magnitude) consumed by the particle shaders.
+1. **Viewport -> lon/lat bbox.** The viewport corners (plus edge midpoints and
+   centre) are unprojected; the smallest longitude arc is kept, so views that
+   cross the antimeridian stay a single bbox.
+2. **bbox -> regions.** `selectRegions` (regions.ts) intersects the bbox with
+   every region extent (computed once from the COG headers), prefers the region
+   containing the viewport centre, and keeps at most **2** regions. If nothing
+   intersects it falls back to the nearest region as a hint or reports "no
+   velocity data in view" -- it never pretends a distant mosaic is local.
+3. **Region -> CRS.** Each COG declares its CRS in its GeoKey directory
+   (`CogInfo.epsg`). `createCrs` knows the 9 EPSG codes the regions actually use;
+   an unknown code is an error, never silently treated as 3413.
+4. **Viewport -> bbox in that CRS.** The lon/lat viewport is converted to the
+   region's projected metres (RP).
+5. **bbox -> window.** The bbox is converted to a pixel window of the region's
+   grid and clamped to the raster.
+6. **Window -> COG read.** `RemoteCog` opens each GeoTIFF once (memoized by URL)
+   and reads only the requested window, choosing the overview IFD that best
+   matches the output size. Decoded tiles are kept in an LRU; geotiff's own
+   block cache is bounded too.
+7. **Components -> field.** `vx` and `vy` are read for the same window (the `v`
+   raster is never read at runtime). NoData (`-32767`), NaN and Infinity are
+   masked, a NoData-aware bilinear resample produces the display grid
+   (256/512/1024, default 512), and the **speed floor** is applied. Magnitude is
+   `hypot(vx, vy)`.
+8. **Field -> textures.** The field is uploaded as an RGBA32F texture (`vx`,
+   `vy`, mask, magnitude). A per-field RG32F **mercator LUT** is filled on the
+   CPU from the region's exact CRS inverse: texel centre -> lon/lat -> web
+   mercator [0,1]^2. The shader never does CRS math.
 
 Each remote GeoTIFF is opened once and reused; only requested windows are
 fetched, and never the whole mosaic.
 
-### Particle motion
+A rebuild is triggered when the viewport leaves the loaded extents
+(`viewportCovered`: centre inside a loaded region and at least half the
+viewport area covered), when the zoom changes past a threshold, or when a pan
+moves more than a quarter of the viewport. Requests are coalesced: a rebuild
+asked for while one is in flight runs once afterwards.
 
-Particles live in EPSG:3413 (RP) space and are stored in RGBA32F ping-pong
-textures. Every frame a fragment shader integrates all particles on the GPU:
+### Speed floor and color scale
+
+Velocities below the **speed floor** (default **100 m/yr**, configurable in the
+UI) are treated as invalid: a pixel is valid only if it is not NoData *and*
+`|V| >= floor`. Particles never spawn below the floor, are killed and respawned
+when they enter it (the same path as NoData), and are never drawn below it.
+
+The color ramp is logarithmic over `[floor, cap]` (cap default **3000 m/yr**,
+also configurable). The legend shows the actual range (e.g. `100 - 3k m/yr`)
+with ticks positioned on the same log scale as the shader, so legend and
+particle colors cannot drift apart.
+
+### Particle motion and globe projection
+
+Particles live in the region's projected metres (RP) and are stored in RGBA32F
+ping-pong textures. Every frame a fragment shader integrates all particles on
+the GPU:
 
 ```
 dRP/dt = V(rp) * yearsPerSecond          [m/yr * yr/s = m/s]
 ```
 
 where `V(rp)` is the bilinearly sampled velocity at the particle position and
-`yearsPerSecond` is the user speed control. The map affine
+`yearsPerSecond` is the user speed control. Spawn/rejection sampling uses the
+same RP bounds as the simulation.
 
-```
-J = d(screen px) / d(RP m)               (fitted least-squares from the map transform)
-```
+At draw time the particle position is projected through **MapLibre's real globe
+projection**, not a local affine approximation: RP metres -> lon/lat (via the
+mercator LUT) -> web mercator -> MapLibre's globe matrix. Each frame the app
+reads `map.transform.getProjectionDataForCustomLayer(true)` and forwards
+`mainMatrix`, `fallbackMatrix`, `clippingPlane`, `projectionTransition` and
+`tileMercatorCoords`; the shader replicates MapLibre's documented custom-layer
+recipe (`projectToSphere` + `interpolateProjection`). Particles near the horizon
+or behind the globe are culled by the clipping plane.
 
-is recomputed whenever the map moves or zooms and applied at draw time
-(`clip = J' * rp + b`), so the on-screen speed is `J * V * yearsPerSecond`.
-Raw m/yr values are never treated as pixels per frame.
+Trails are screen space: they are cleared whenever the map moves, and the
+projection is recomputed from the live transform every frame. If a transform
+does not expose projection data (old MapLibre, no globe), the app falls back to
+the affine draw path (`clip = J' * rp + b` with `J = d(screen px) / d(RP m)`), so
+particles stay aligned instead of being drawn with a stale globe matrix.
 
 Particles spawn only where the field mask is 1 (rejection sampling). A particle
 that leaves valid data is killed and respawned from the current mask, so trails
@@ -90,9 +137,9 @@ never smear across NoData regions.
 WebGL2, float render targets (`EXT_color_buffer_float` is required; the app
 shows a clear error if it is missing). Trails use two RGBA8 ping-pong
 framebuffers: a fade pass decays the previous frame by a frame-rate-independent
-factor, particles are drawn additively as ~1.75 px points colored by a
-log-scaled magnitude ramp (1..3000 m/yr, clamped), and the trail is composited
-over the map. There are no per-particle CPU updates.
+factor, particles are drawn additively as ~1.75 px points colored by the
+log-scaled magnitude ramp, and the trail is composited over the map. There are
+no per-particle CPU updates.
 
 ## Running
 
@@ -104,7 +151,9 @@ npm test             # vitest unit tests
 npm run probe:itslive # read the real remote COGs and print what was fetched
 ```
 
-The probe needs network access to `its-live-data.s3.amazonaws.com`.
+The probe needs network access to `its-live-data.s3.amazonaws.com`. It prints,
+per region, the CRS/EPSG, grid geometry, NoData value and a small window read
+with min/max/valid counts.
 
 ## Scientific caveats
 
@@ -116,14 +165,22 @@ The probe needs network access to `its-live-data.s3.amazonaws.com`.
 - Velocities are **metres per year**; nothing here is real-time motion.
 - NoData regions (ice-free land, ocean, masked gaps) are excluded from the
   field and particles are never spawned or advected into them.
-- The color scale is logarithmic, clamped at 1 and 3000 m/yr; values outside
-  that range share the end colors.
+- **Slow ice is hidden by design.** The speed floor (100 m/yr by default)
+  discards slow-flowing ice to make fast outlet glaciers stand out. Lower it to
+  see slower motion; it is a display choice, not a property of the data.
+- The color scale is logarithmic over `[floor, cap]`; values outside that range
+  share the end colors.
+- Region extents are derived from each COG's geotransform and CRS corners; they
+  are bounding boxes, so a viewport inside the box may still fall on NoData.
 
 ## Verification notes
 
 - `npm run build` and `npm test` run in this environment.
-- `npm run probe:itslive` reads the real remote COGs: 7 IFDs per file,
-  grid 13333 x 23334, EPSG:3413, NoData -32767, 512x512 tiles, Float32.
+- `npm run probe:itslive` reads the real remote COGs (RGI05A and RGI01A by
+  default): per-file CRS, grid, NoData and a small window read are printed, and
+  the CRS is not assumed to be EPSG:3413.
+- The globe projection helpers and the RP -> lon/lat -> mercator chain are unit
+  tested (the mercator step against MapLibre's own `MercatorCoordinate`).
 - **WebGL2 rendering and GLSL compilation could not be executed here**: the
   sandbox has no GPU/WebGL2 context and no GLSL compiler. The shader sources are
   checked structurally by the unit tests (version directive, no removed

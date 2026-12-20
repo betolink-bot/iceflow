@@ -115,12 +115,16 @@ export function uniformLocations(
   return out;
 }
 
-/** A float RGBA texture (linear filtering optional). */
+/**
+ * A float texture (linear filtering optional). `channels: 2` creates an RG32F
+ * texture (data is 2 floats per texel) for the mercator LUT; the default is
+ * RGBA32F (4 floats per texel).
+ */
 export function createFloatTexture(
   gl: WebGL2RenderingContext,
   width: number,
   height: number,
-  opts: { linear?: boolean; data?: Float32Array | null } = {},
+  opts: { linear?: boolean; data?: Float32Array | null; channels?: 2 | 4 } = {},
 ): WebGLTexture {
   const tex = gl.createTexture();
   if (!tex) throw new GlError('Could not create texture');
@@ -129,11 +133,10 @@ export function createFloatTexture(
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, opts.linear ? gl.LINEAR : gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  if (opts.data) {
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, opts.data);
-  } else {
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, null);
-  }
+  const rg = opts.channels === 2;
+  const internalFormat = rg ? gl.RG32F : gl.RGBA32F;
+  const format = rg ? gl.RG : gl.RGBA;
+  gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, format, gl.FLOAT, opts.data ?? null);
   return tex;
 }
 

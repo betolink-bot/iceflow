@@ -5,14 +5,25 @@
  *   1. MapLibre map (or a plain background when unavailable).
  *   2. WebGL2 canvas with the particle trails, composited over the map.
  *   3. DOM UI panel.
+ *
+ * Data flow each time the view settles:
+ *   viewport (lon/lat) -> selectRegions() -> up to 2 RGI regions
+ *   -> per region: COG window read (worker) in *that region's* CRS
+ *   -> VectorField (speed floor applied) -> GPU texture + mercator LUT
+ *   -> particles integrate in the region's RP metres and are drawn through
+ *      MapLibre's real globe projection (or a local affine fallback).
  */
 
-import { ITSLIVE_GREENLAND } from './data/itslive/catalog';
-import type { DatasetDescriptor } from './data/itslive/catalog';
+import { ITSLIVE_GREENLAND, REGIONS, datasetFor } from './data/itslive/catalog';
+import type { DatasetDescriptor, RegionDescriptor } from './data/itslive/catalog';
+import { MERCATOR_MAX_LAT, gridLonLatBBox, selectRegions, viewportCovered } from './data/itslive/regions';
+import type { LonLatBBox, RegionExtent } from './data/itslive/regions';
 import { FieldCache } from './data/field-cache';
 import { fieldFromComponents, fieldToTextureData } from './data/field-builder';
 import type { VectorField } from './data/vector-field';
-import type { BBox } from './data/projection';
+import type { BBox, GridGeometry } from './data/projection';
+import { createCrs } from './data/crs';
+import type { Crs } from './data/crs';
 import {
   buildJacobian,
   clipAffine,
@@ -20,11 +31,13 @@ import {
   mapJacobian,
   mat2ToGL,
   mercatorScreenCallbacks,
+  viewportLonLatBounds,
   viewportRPBounds,
 } from './map/map';
 import type { Affine2 } from './map/map';
+import { readGlobeProjectionData } from './map/globe';
 import { ParticleSimulation } from './particles/simulation';
-import { TrailRenderer, createFieldTexture } from './particles/renderer';
+import { TrailRenderer, createFieldTexture, createMercatorLutTexture } from './particles/renderer';
 import { GlError, checkCapabilities, createGLContext, requireFloatRendering } from './particles/gl';
 import { createControls, DEFAULT_SETTINGS } from './ui/controls';
 import type { Settings } from './ui/controls';
@@ -36,6 +49,8 @@ const FIELD_DEBOUNCE_MS = 400;
 const ZOOM_THRESHOLD = 0.35;
 /** Seconds a particle lives before respawn. */
 const MAX_AGE_S = 30;
+/** Max regions loaded at once (bandwidth bound). */
+const MAX_REGIONS = 2;
 
 interface ViewState {
   center: { lon: number; lat: number };
@@ -44,7 +59,27 @@ interface ViewState {
   height: number;
 }
 
-interface FieldResult {
+/** One loaded region: its field, GPU textures and the CRS read from its COGs. */
+interface LoadedRegion {
+  region: RegionDescriptor;
+  dataset: DatasetDescriptor;
+  field: VectorField;
+  fieldTexture: WebGLTexture;
+  mercatorTexture: WebGLTexture;
+  coarseTexture: WebGLTexture;
+  /** CRS of the region COGs, from their headers. */
+  crs: Crs;
+  /** Full-resolution mosaic grid in CRS metres. */
+  grid: GridGeometry;
+  /** lon/lat extent of the mosaic (for region selection / coverage). */
+  extent: LonLatBBox;
+  /** Field resolution the LUTs were built at. */
+  width: number;
+  height: number;
+  level?: number;
+}
+
+interface RasterOutcome {
   raw: {
     vx: Float32Array;
     vy: Float32Array;
@@ -56,13 +91,15 @@ interface FieldResult {
   width: number;
   height: number;
   level?: number;
+  epsg: number | null;
+  grid: GridGeometry;
 }
 
 export async function startApp(): Promise<void> {
   const root = document.getElementById('app');
   if (!root) throw new Error('missing #app');
 
-  const dataset: DatasetDescriptor = ITSLIVE_GREENLAND;
+  let dataset: DatasetDescriptor = ITSLIVE_GREENLAND;
   const settings: Settings = { ...DEFAULT_SETTINGS };
 
   // --- DOM layout -------------------------------------------------------
@@ -74,9 +111,10 @@ export async function startApp(): Promise<void> {
     onSettingsChange: (next) => {
       const countChanged = next.particleCount !== settings.particleCount;
       const resChanged = next.fieldResolution !== settings.fieldResolution;
+      const floorChanged = next.speedFloor !== settings.speedFloor;
       Object.assign(settings, next);
       if (countChanged) recreateParticles();
-      if (resChanged || countChanged) scheduleRebuild(true);
+      if (resChanged || countChanged || floorChanged) scheduleRebuild(true);
     },
   });
   root.append(mapContainer, glCanvas, controls.element);
@@ -121,6 +159,14 @@ export async function startApp(): Promise<void> {
   let simulation: ParticleSimulation;
   let renderer: TrailRenderer;
 
+  /**
+   * GLOBE draw path when the map transform exposes projection data (MapLibre
+   * globe), affine fallback otherwise (documented behaviour: no globe, no
+   * misaligned particles).
+   */
+  const globeAvailable = (): boolean =>
+    Boolean(map && readGlobeProjectionData(map.transform) !== null);
+
   const createParticleSystems = () => {
     simulation = new ParticleSimulation(gl, {
       particleCount: settings.particleCount,
@@ -130,13 +176,20 @@ export async function startApp(): Promise<void> {
       width: glCanvas.width,
       height: glCanvas.height,
       particleCount: settings.particleCount,
+      globe: globeAvailable(),
     });
   };
   createParticleSystems();
 
   // --- field loading ----------------------------------------------------
   const fieldCache = new FieldCache();
-  let field: VectorField | null = null;
+  /** Loaded regions, best first (at most MAX_REGIONS). */
+  let loaded: LoadedRegion[] = [];
+  let primary: LoadedRegion | null = null;
+  /** Lon/lat extents of what is loaded, for coverage tests. */
+  let loadedExtents: LonLatBBox[] = [];
+  /** All catalog region extents (filled as regions are opened). */
+  const regionExtents = new Map<string, LonLatBBox>();
   /**
    * Timestamp of the last map movement. The screen-space trails smear while
    * the globe moves, so animation is skipped for a short window after any
@@ -144,70 +197,63 @@ export async function startApp(): Promise<void> {
    * matching `moveend`, which would leave a flag stuck).
    */
   let lastMapMove = 0;
-  let fieldTexture: WebGLTexture | null = null;
   let rebuildTimer: number | undefined;
   let requestId = 0;
   let inFlight = false;
   /** A rebuild was requested while one was in flight; run it again after. */
   let pendingRebuild: { forceRespawn: boolean } | null = null;
+  let noDataInView = false;
   const worker = createWorker();
 
-  const currentViewport = (): BBox | null => {
+  const screenUnproject = (): ((p: { x: number; y: number }) => { lon: number; lat: number }) => {
     if (map && maplibre) {
       const t = map.transform;
-      const width = map.getCanvas().clientWidth;
-      const height = map.getCanvas().clientHeight;
-      return viewportRPBounds(
-        (p) => {
-          const ll = t.screenPointToLocation(new maplibre.Point(p.x, p.y));
-          return { lon: ll.lng, lat: ll.lat };
-        },
-        width,
-        height,
-      );
+      return (p) => {
+        const ll = t.screenPointToLocation(new maplibre.Point(p.x, p.y));
+        return { lon: ll.lng, lat: ll.lat };
+      };
     }
     const cb = mercatorScreenCallbacks(view.center, view.zoom, view.width, view.height);
-    return viewportRPBounds(cb.unproject, view.width, view.height);
+    return cb.unproject;
   };
 
-  const currentJacobian = (): Affine2 | null => {
-    if (map && maplibre) return mapJacobian(map, maplibre.Point, maplibre.LngLat);
+  const currentViewportLonLat = (): LonLatBBox | null =>
+    viewportLonLatBounds(screenUnproject(), view.width, view.height);
+
+  const currentViewportRP = (crs: Crs): BBox | null =>
+    viewportRPBounds(screenUnproject(), view.width, view.height, 0.1, crs);
+
+  const currentJacobian = (crs: Crs): Affine2 | null => {
+    if (map && maplibre) return mapJacobian(map, maplibre.Point, maplibre.LngLat, crs);
     const cb = mercatorScreenCallbacks(view.center, view.zoom, view.width, view.height);
-    return buildJacobian(cb.unproject, cb.project, view.width, view.height);
+    return buildJacobian(cb.unproject, cb.project, view.width, view.height, 5, crs);
   };
 
-  const fieldUniforms = () => {
-    if (!field || !fieldTexture) return null;
-    return {
-      texture: fieldTexture,
-      bbox: [field.bbox.minX, field.bbox.minY, field.bbox.maxX, field.bbox.maxY] as [
-        number,
-        number,
-        number,
-        number,
-      ],
-      width: field.width,
-      height: field.height,
-    };
+  const regionExtent = async (region: RegionDescriptor): Promise<LonLatBBox | null> => {
+    const known = regionExtents.get(region.id);
+    if (known) return known;
+    try {
+      // Open just the vx COG header (no pixel data) to learn CRS + grid.
+      const { RemoteCog } = await import('./data/itslive/cog-reader');
+      const cog = await RemoteCog.open(region.components.vx);
+      const { info } = cog;
+      if (info.epsg === null) return null;
+      const crs = createCrs(info.epsg);
+      const extent = gridLonLatBBox(crs, gridOf(info));
+      regionExtents.set(region.id, extent);
+      return extent;
+    } catch {
+      return null;
+    }
   };
 
-  const applyField = (f: VectorField, level?: number) => {
-    field = f;
-    if (fieldTexture) gl.deleteTexture(fieldTexture);
-    fieldTexture = createFieldTexture(gl, f.width, f.height, fieldToTextureData(f), caps.floatLinear);
-    controls.setStatus({
-      fieldResolution: { width: f.width, height: f.height, level },
-      message: `${f.validCount.toLocaleString()} valid cells`,
-    });
-  };
-
-  const requestField = (bbox: BBox, size: number, id: number): Promise<FieldResult | null> =>
+  const requestField = (d: DatasetDescriptor, bbox: BBox, size: number, id: number): Promise<RasterOutcome | null> =>
     new Promise((resolve, reject) => {
       if (worker) {
         const msg: RasterRequest = {
           type: 'read-field',
           requestId: id,
-          dataset,
+          dataset: d,
           bbox,
           width: size,
           height: size,
@@ -228,6 +274,8 @@ export async function startApp(): Promise<void> {
               width: e.data.width,
               height: e.data.height,
               level: e.data.levels.vx,
+              epsg: e.data.epsg,
+              grid: e.data.grid,
             });
           } else {
             reject(new Error(e.data.message));
@@ -242,37 +290,146 @@ export async function startApp(): Promise<void> {
           import('./data/itslive/adapter'),
         ])
           .then(async ([{ RemoteCog }, { readComponents }]) => {
-            const vx = await RemoteCog.open(dataset.components.vx);
-            const vy = await RemoteCog.open(dataset.components.vy);
-            const c = await readComponents(dataset, { vx, vy }, bbox, {
+            const vx = await RemoteCog.open(d.components.vx);
+            const vy = await RemoteCog.open(d.components.vy);
+            const c = await readComponents(d, { vx, vy }, bbox, {
               width: size,
               height: size,
             });
-            resolve({ raw: c, width: c.width, height: c.height, level: c.levels.vx });
+            const { info } = vx;
+            resolve({
+              raw: c,
+              width: c.width,
+              height: c.height,
+              level: c.levels.vx,
+              epsg: info.epsg,
+              grid: gridOf(info),
+            });
           })
           .catch(reject);
       }
     });
 
-  const buildField = async (respawnRequested = false): Promise<void> => {
-    const bbox = currentViewport();
-    if (!bbox) return;
-    const size = settings.fieldResolution;
-    const req = {
-      datasetId: dataset.id,
-      regionId: dataset.region.id,
-      bbox,
-      width: size,
-      height: size,
+  /** Mercator LUT: field texel centre -> web mercator [0,1]^2 (y south). */
+  const mercatorLutData = (crs: Crs, bbox: BBox, width: number, height: number): Float32Array => {
+    const out = new Float32Array(width * height * 2);
+    const { minX, minY, maxX, maxY } = bbox;
+    for (let j = 0; j < height; j++) {
+      const y = minY + (maxY - minY) * ((j + 0.5) / height);
+      for (let i = 0; i < width; i++) {
+        const x = minX + (maxX - minX) * ((i + 0.5) / width);
+        const { lon, lat } = crs.inverse(x, y);
+        const latC = Math.max(-MERCATOR_MAX_LAT, Math.min(MERCATOR_MAX_LAT, lat));
+        const mx = (lon + 180) / 360;
+        const my = 0.5 - Math.log(Math.tan(Math.PI / 4 + (latC * Math.PI) / 360)) / (2 * Math.PI);
+        const o = (j * width + i) * 2;
+        out[o] = mx;
+        out[o + 1] = my;
+      }
+    }
+    return out;
+  };
+
+  /** Coarse (1 texel) copy of the field bbox, for RP -> field UV in the shader. */
+  const coarseFieldData = (bbox: BBox): Float32Array => {
+    const cx = (bbox.minX + bbox.maxX) / 2;
+    const cy = (bbox.minY + bbox.maxY) / 2;
+    return new Float32Array([cx, cy, bbox.maxX - bbox.minX, bbox.maxY - bbox.minY]);
+  };
+
+  const disposeRegion = (r: LoadedRegion) => {
+    gl.deleteTexture(r.fieldTexture);
+    gl.deleteTexture(r.mercatorTexture);
+    gl.deleteTexture(r.coarseTexture);
+  };
+
+  /** Build a LoadedRegion from a raster outcome; null when the window is empty. */
+  const makeRegion = (region: RegionDescriptor, d: DatasetDescriptor, res: RasterOutcome): LoadedRegion | null => {
+    if (res.width === 0 || res.height === 0) return null;
+    if (res.epsg === null) {
+      controls.setStatus({ error: `Region ${region.id} declares no CRS in its COG headers` });
+      return null;
+    }
+    // Fields are expensive to resample; reuse one when the same region window
+    // (and speed floor) was built before, e.g. on a pan back to a prior view.
+    const cacheReq = {
+      datasetId: d.id,
+      regionId: region.id,
+      bbox: res.raw.bbox,
+      width: res.width,
+      height: res.height,
+      speedFloor: settings.speedFloor,
     };
-    const cached = fieldCache.get(req);
-    if (cached) {
-      applyField(cached);
+    let built = fieldCache.get(cacheReq);
+    if (!built) {
+      built = fieldFromComponents(res.raw, res.width, res.height, { speedFloor: settings.speedFloor });
+      fieldCache.set(cacheReq, built);
+    }
+    const crs = createCrs(res.epsg);
+    const fieldTexture = createFieldTexture(gl, built.width, built.height, fieldToTextureData(built), caps.floatLinear);
+    const lut = mercatorLutData(crs, built.bbox, built.width, built.height);
+    const mercatorTexture = createMercatorLutTexture(gl, built.width, built.height, lut, true);
+    const coarseTexture = createFloatTexture1(gl, coarseFieldData(built.bbox));
+    return {
+      region,
+      dataset: d,
+      field: built,
+      fieldTexture,
+      mercatorTexture,
+      coarseTexture,
+      crs,
+      grid: res.grid,
+      extent: gridLonLatBBox(crs, res.grid),
+      width: built.width,
+      height: built.height,
+      level: res.level,
+    };
+  };
+
+  const applyLoaded = (next: LoadedRegion[]) => {
+    for (const r of loaded) disposeRegion(r);
+    loaded = next;
+    primary = loaded[0] ?? null;
+    loadedExtents = loaded.map((r) => r.extent);
+    noDataInView = loaded.length === 0;
+    if (primary) {
+      dataset = primary.dataset;
+      controls.setStatus({
+        fieldResolution: { width: primary.width, height: primary.height, level: primary.level },
+        message:
+          `EPSG:${primary.crs.epsg} | ${loaded.map((r) => r.region.id).join(', ')} | ` +
+          `${primary.field.validCount.toLocaleString()} valid cells`,
+      });
+    } else {
+      controls.setStatus({ message: 'No velocity data covers this view.' });
+    }
+  };
+
+  const buildRegions = async (respawnRequested = false): Promise<void> => {
+    const vp = currentViewportLonLat();
+    if (!vp) return;
+    // Discover extents lazily: opening a region header is cheap, and the
+    // selection policy needs every candidate's extent to rank them.
+    const extents: RegionExtent[] = [];
+    await Promise.all(
+      REGIONS.map(async (r) => {
+        const bbox = await regionExtent(r);
+        if (bbox) extents.push({ id: r.id, bbox });
+      }),
+    );
+    const selection = selectRegions(vp, extents, { maxRegions: MAX_REGIONS, fallback: 'none' });
+    if (selection.regions.length === 0) {
+      // Nothing intersects: keep the nearest region as the camera hint but
+      // show no data (never silently show a far-away mosaic as if it were here).
+      const nearest = selectRegions(vp, extents, { maxRegions: 1, fallback: 'nearest' });
+      if (nearest.regions.length > 0 && !loaded.length) {
+        const hint = REGIONS.find((r) => r.id === nearest.regions[0]!.id);
+        if (hint) controls.setStatus({ message: `No velocity data in view (nearest: ${hint.name})` });
+      }
+      applyLoaded([]);
       return;
     }
     if (inFlight) {
-      // Coalesce: keep the strongest request (a respawn request wins) and
-      // re-run once the in-flight read finishes.
       pendingRebuild = { forceRespawn: (pendingRebuild?.forceRespawn ?? false) || respawnRequested };
       return;
     }
@@ -280,42 +437,86 @@ export async function startApp(): Promise<void> {
     controls.setStatus({ loading: true });
     const id = ++requestId;
     try {
-      const result = await requestField(req.bbox, size, id);
-      if (id !== requestId || !result) return; // superseded or empty
-      if (result.width === 0 || result.height === 0) {
-        controls.setStatus({ message: 'No velocity data covers this view.' });
+      const picked = selection.regions
+        .map((e) => REGIONS.find((r) => r.id === e.id))
+        .filter((r): r is RegionDescriptor => r !== undefined);
+      const next: LoadedRegion[] = [];
+      for (const region of picked) {
+        if (id !== requestId) return; // superseded
+        const d = datasetFor(region);
+        const crs = await crsForRegion(region);
+        if (!crs) continue;
+        const bbox = currentViewportRP(crs);
+        if (!bbox) continue;
+        const res = await requestField(d, bbox, settings.fieldResolution, id);
+        if (id !== requestId || !res) continue;
+        const r = makeRegion(region, d, res);
+        if (r) next.push(r);
+      }
+      if (id !== requestId) {
+        for (const r of next) disposeRegion(r);
         return;
       }
-      const built = fieldFromComponents(result.raw, result.width, result.height);
-      fieldCache.set(req, built);
-      applyField(built, result.level);
+      applyLoaded(next);
     } catch (err) {
       controls.setStatus({ error: err instanceof Error ? err.message : String(err) });
     } finally {
       inFlight = false;
       const pending = pendingRebuild;
       pendingRebuild = null;
-      if (pending) void buildField(pending.forceRespawn);
+      if (pending) void buildRegions(pending.forceRespawn);
+      else if (respawnRequested) respawn();
     }
   };
 
+  /** CRS of a region, from its COG headers (cached by the extent probe). */
+  const crsByRegion = new Map<string, Crs>();
+  const crsForRegion = async (region: RegionDescriptor): Promise<Crs | null> => {
+    const known = crsByRegion.get(region.id);
+    if (known) return known;
+    try {
+      const { RemoteCog } = await import('./data/itslive/cog-reader');
+      const cog = await RemoteCog.open(region.components.vx);
+      if (cog.info.epsg === null) return null;
+      const crs = createCrs(cog.info.epsg);
+      crsByRegion.set(region.id, crs);
+      return crs;
+    } catch {
+      return null;
+    }
+  };
+
+  const fieldUniforms = () => {
+    if (!primary) return null;
+    const f = primary.field;
+    return {
+      texture: primary.fieldTexture,
+      bbox: [f.bbox.minX, f.bbox.minY, f.bbox.maxX, f.bbox.maxY] as [
+        number,
+        number,
+        number,
+        number,
+      ],
+      width: f.width,
+      height: f.height,
+    };
+  };
+
+  const speedScale = () => ({ floor: settings.speedFloor, cap: settings.speedCap });
+
   const respawn = () => {
     const uniforms = fieldUniforms();
-    if (!uniforms) return;
-    const j = currentJacobian();
+    if (!uniforms || !primary) return;
+    const j = currentJacobian(primary.crs);
     if (!j) return;
-    simulation.spawn(uniforms, mat2ToGL(j.a), j.b, MAX_AGE_S);
+    simulation.spawn(uniforms, mat2ToGL(j.a), j.b, MAX_AGE_S, speedScale());
     renderer.clear();
   };
 
   const scheduleRebuild = (forceRespawn = false) => {
     window.clearTimeout(rebuildTimer);
     rebuildTimer = window.setTimeout(() => {
-      void buildField(forceRespawn).then(() => {
-        // A new field invalidates spawn positions; re-seed when the
-        // particle system was recreated or the user changed resolution.
-        if (forceRespawn) respawn();
-      });
+      void buildRegions(forceRespawn);
     }, FIELD_DEBOUNCE_MS);
   };
 
@@ -327,14 +528,14 @@ export async function startApp(): Promise<void> {
   }
 
   // Initial field load, then spawn.
-  await buildField();
-  if (field) respawn();
+  await buildRegions();
+  if (primary) respawn();
 
-  // Rebuild when the view changes substantially (zoom past the threshold or
-  // a pan larger than a quarter of the viewport).
+  // Rebuild when the view changes substantially (zoom past the threshold, a
+  // pan larger than a quarter of the viewport, or leaving the loaded extents).
   if (map) {
     let lastZoom = view.zoom;
-    let lastBBox = currentViewport();
+    let lastBBox = currentViewportLonLat();
     // Trail buffers live in screen space: while the globe moves they would
     // smear stale streaks across the new view (the "smudging" artifact), so
     // the animation freezes during movement and clears once it settles.
@@ -348,17 +549,19 @@ export async function startApp(): Promise<void> {
       lastMapMove = 0;
       // Drop the stale screen-space trails; particles respawn in the new view.
       renderer.clear();
-      const bbox = currentViewport();
+      const bbox = currentViewportLonLat();
       const zoomChanged = Math.abs(map.getZoom() - lastZoom) > ZOOM_THRESHOLD;
       let moved = zoomChanged;
       if (!moved && bbox && lastBBox) {
-        const dx = Math.abs(bbox.minX - lastBBox.minX);
-        const dy = Math.abs(bbox.minY - lastBBox.minY);
-        const spanX = lastBBox.maxX - lastBBox.minX;
-        const spanY = lastBBox.maxY - lastBBox.minY;
+        const dx = Math.abs(bbox.minLon - lastBBox.minLon);
+        const dy = Math.abs(bbox.minLat - lastBBox.minLat);
+        const spanX = Math.abs(lastBBox.maxLon - lastBBox.minLon);
+        const spanY = lastBBox.maxLat - lastBBox.minLat;
         moved = dx > spanX * 0.25 || dy > spanY * 0.25;
       }
-      if (moved) {
+      // Leaving the loaded regions always rebuilds, even for a small pan.
+      const uncovered = bbox ? !viewportCovered(bbox, loadedExtents) : false;
+      if (moved || uncovered || noDataInView) {
         lastZoom = map.getZoom();
         lastBBox = bbox;
         scheduleRebuild();
@@ -378,13 +581,14 @@ export async function startApp(): Promise<void> {
     const uniforms = fieldUniforms();
     // 120 ms grace after the last move event so the final frame settles.
     const moving = lastMapMove !== 0 && now - lastMapMove < 120;
-    if (settings.paused || moving || !uniforms || !fieldTexture) return;
-    const j = currentJacobian();
+    if (settings.paused || moving || !uniforms || !primary) return;
+    const j = currentJacobian(primary.crs);
     if (!j) return;
     simulation.step({
       field: uniforms,
       mapA: mat2ToGL(j.a),
       mapB: j.b,
+      speed: speedScale(),
       dt,
       yearsPerSecond: settings.yearsPerSecond,
       maxAge: MAX_AGE_S,
@@ -392,15 +596,31 @@ export async function startApp(): Promise<void> {
     const clip = clipAffine(j, glCanvas.width, glCanvas.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    // Read the live transform every frame: the globe matrix changes while
+    // the camera moves (trails are screen space and are cleared on move).
+    const proj = map ? readGlobeProjectionData(map.transform) : null;
     renderer.render({
       stateTexture: simulation.currentStateTexture,
       stateSize: simulation.size,
       field: uniforms,
       mapA: mat2ToGL(clip.a),
       mapB: clip.b,
+      speed: speedScale(),
       // Retention per second: frame-rate independent trail decay.
       fade: Math.pow(settings.trailLength, dt),
       pointSize: 1.75,
+      // GLOBE path when available; the affine uniforms above stay as the
+      // documented fallback for transforms without projection data.
+      globe: proj
+        ? {
+            mainMatrix: Float32Array.from(proj.mainMatrix),
+            fallbackMatrix: Float32Array.from(proj.fallbackMatrix),
+            clippingPlane: proj.clippingPlane,
+            projectionTransition: proj.projectionTransition,
+            tileMercatorCoords: proj.tileMercatorCoords,
+            mercatorTexture: primary.mercatorTexture,
+          }
+        : null,
     });
   };
   requestAnimationFrame(frame);
@@ -413,6 +633,38 @@ export async function startApp(): Promise<void> {
     view.height = window.innerHeight;
     renderer.resize(glCanvas.width, glCanvas.height);
   });
+}
+
+/** Grid geometry from COG info. */
+function gridOf(info: {
+  originX: number;
+  originY: number;
+  resX: number;
+  resY: number;
+  width: number;
+  height: number;
+}): GridGeometry {
+  return {
+    originX: info.originX,
+    originY: info.originY,
+    resX: info.resX,
+    resY: info.resY,
+    width: info.width,
+    height: info.height,
+  };
+}
+
+/** 1x1 RGBA32F texture carrying the field bbox (centre + size). */
+function createFloatTexture1(gl: WebGL2RenderingContext, data: Float32Array): WebGLTexture {
+  const tex = gl.createTexture();
+  if (!tex) throw new GlError('Could not create coarse field texture');
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, data);
+  return tex;
 }
 
 function createWorker(): Worker | null {

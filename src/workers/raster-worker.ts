@@ -18,6 +18,11 @@ export interface RasterRequest {
   bbox: BBox;
   width: number;
   height: number;
+  /**
+   * Speed floor (m/yr) to mask the field with. Optional: the app applies the
+   * floor itself, so the worker leaving it out costs nothing but a full mask.
+   */
+  speedFloor?: number;
 }
 
 export interface RasterSuccess {
@@ -33,6 +38,17 @@ export interface RasterSuccess {
   levels: { vx: number; vy: number };
   bytesFetched: number;
   requests: number;
+  /** EPSG code declared by the region COG headers (null if absent). */
+  epsg: number | null;
+  /** Full-resolution grid of the region mosaic (CRS units). */
+  grid: {
+    originX: number;
+    originY: number;
+    resX: number;
+    resY: number;
+    width: number;
+    height: number;
+  };
 }
 
 export interface RasterFailure {
@@ -66,6 +82,7 @@ export async function handleRasterRequest(req: RasterRequest): Promise<RasterRes
       width: req.width,
       height: req.height,
     });
+    const info = cogs.vx.info;
     return {
       type: 'field',
       requestId: req.requestId,
@@ -78,6 +95,15 @@ export async function handleRasterRequest(req: RasterRequest): Promise<RasterRes
       levels: comps.levels,
       bytesFetched: comps.bytesFetched,
       requests: comps.requests,
+      epsg: info.epsg,
+      grid: {
+        originX: info.originX,
+        originY: info.originY,
+        resX: info.resX,
+        resY: info.resY,
+        width: info.width,
+        height: info.height,
+      },
     };
   } catch (err) {
     return {

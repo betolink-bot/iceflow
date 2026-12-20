@@ -3,7 +3,15 @@
  * a callback; owns no simulation state.
  */
 
-import { rampCssGradient } from '../color-ramp';
+import {
+  DEFAULT_SPEED_CAP,
+  DEFAULT_SPEED_FLOOR,
+  SPEED_FLOORS,
+  formatSpeed,
+  rampCssGradient,
+  rampTicks,
+  speedToT,
+} from '../color-ramp';
 
 export interface Settings {
   particleCount: number;
@@ -14,6 +22,10 @@ export interface Settings {
   paused: boolean;
   /** Field resolution (output raster width/height). */
   fieldResolution: number;
+  /** Speed floor (m/yr): slower ice is treated as NoData. */
+  speedFloor: number;
+  /** Upper end of the log color scale (m/yr). */
+  speedCap: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -22,6 +34,8 @@ export const DEFAULT_SETTINGS: Settings = {
   trailLength: 0.9,
   paused: false,
   fieldResolution: 512,
+  speedFloor: DEFAULT_SPEED_FLOOR,
+  speedCap: DEFAULT_SPEED_CAP,
 };
 
 export const PARTICLE_COUNTS = [10_000, 25_000, 50_000, 100_000] as const;
@@ -99,6 +113,36 @@ export function createControls(
     emit();
   });
 
+  // Speed floor: below this, velocity is treated as NoData (no particles).
+  const floorSelect = el('select', { id: 'speed-floor', 'aria-label': 'Speed floor (m/yr)' },
+    SPEED_FLOORS.map((n) =>
+      el('option', { value: String(n), ...(n === settings.speedFloor ? { selected: '' } : {}) }, [
+        `${formatSpeed(n)} m/yr`,
+      ]),
+    ),
+  );
+  // Legend depends on the floor (the ramp spans [floor, cap]).
+  const legendTitle = el('div', { class: 'legend-title' });
+  const legendTicks = el('div', { class: 'legend-ticks' });
+  const updateLegend = () => {
+    const { speedFloor: min, speedCap: max } = settings;
+    legendTitle.textContent = `Speed (m/yr, log scale): ${formatSpeed(min)} - ${formatSpeed(max)}`;
+    legendTicks.replaceChildren(
+      ...rampTicks(min, max).map((v) => {
+        const tick = el('span', { title: `${v} m/yr` }, [formatSpeed(v)]);
+        tick.style.left = `${(speedToT(v, min, max) * 100).toFixed(2)}%`;
+        return tick;
+      }),
+    );
+  };
+  floorSelect.addEventListener('change', () => {
+    settings.speedFloor = Number(floorSelect.value);
+    updateLegend();
+    emit();
+  });
+  const legendBar = el('div', { class: 'legend-bar', style: `background: ${rampCssGradient()}` });
+  updateLegend();
+
   // Speed: log slider 1..1000 years/second
   const speedSlider = el('input', {
     id: 'speed',
@@ -142,17 +186,14 @@ export function createControls(
   // Status
   const status = el('div', { class: 'status', role: 'status', 'aria-live': 'polite' }, ['Loading...']);
 
-  // Legend
-  const legendBar = el('div', { class: 'legend-bar', style: `background: ${rampCssGradient()}` });
-  const legend = el('div', { class: 'legend' }, [
-    el('div', { class: 'legend-title' }, ['Speed (m/yr, log scale)']),
-    legendBar,
-    el('div', { class: 'legend-ticks' }, ['1', '10', '100', '1k', '3k']),
-  ]);
+  // Legend: the ramp spans [floor, cap], ticks are placed at their true
+  // (log-scale) positions instead of six evenly spaced labels.
+  const legend = el('div', { class: 'legend' }, [legendTitle, legendBar, legendTicks]);
 
   const controls = el('div', { class: 'controls' }, [
     el('div', { class: 'row' }, [el('label', { for: 'particle-count' }, ['Particles']), countSelect]),
     el('div', { class: 'row' }, [el('label', { for: 'field-resolution' }, ['Field res']), resSelect]),
+    el('div', { class: 'row' }, [el('label', { for: 'speed-floor' }, ['Min speed']), floorSelect]),
     el('div', { class: 'row' }, [el('label', { for: 'speed' }, ['Speed']), speedValue, speedSlider]),
     el('div', { class: 'row' }, [el('label', { for: 'trail' }, ['Trails']), trailSlider]),
     el('div', { class: 'row' }, [pauseBtn]),

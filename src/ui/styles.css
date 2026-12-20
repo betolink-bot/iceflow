@@ -173,11 +173,27 @@ body {
   border-radius: 3px;
 }
 
+/* Ticks are absolutely placed at their log-scale position on the bar. */
 .legend-ticks {
-  display: flex;
-  justify-content: space-between;
+  position: relative;
+  height: 14px;
+  margin-top: 2px;
   font-size: 10px;
   color: var(--muted);
-  margin-top: 2px;
   font-variant-numeric: tabular-nums;
+}
+
+.legend-ticks span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+/* Keep the end labels inside the panel. */
+.legend-ticks span:first-child {
+  transform: none;
+}
+
+.legend-ticks span:last-child {
+  transform: translateX(-100%);
 }
