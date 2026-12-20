@@ -269,10 +269,14 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
     map.setProjection({ type: 'globe' });
     // Geographic context: a bundled 110m land outline (no external tiles,
     // so it works offline and in sandboxes) plus a graticule, which is what
-    // makes the globe's curvature readable. Added after `load` below.
-    map.once('load', () => {
+    // makes the globe's curvature readable. 'style.load' fires reliably even
+    // when the full 'load' event is delayed; if the style is already loaded
+    // (cached) run immediately.
+    const addContext = () => {
       void addGlobeContext(map);
-    });
+    };
+    if (map.isStyleLoaded()) addContext();
+    else map.once('style.load', addContext);
     return await new Promise((resolve) => {
       let settled = false;
       const done = (result: { map: import('maplibre-gl').Map; mod: typeof import('maplibre-gl') } | null) => {
@@ -351,8 +355,10 @@ async function addGlobeContext(map: import('maplibre-gl').Map): Promise<void> {
       source: 'graticule',
       paint: { 'line-color': '#274052', 'line-width': 0.5, 'line-opacity': 0.8 },
     });
-  } catch {
-    // No basemap context available: keep the globe background only.
+  } catch (err) {
+    // No basemap context available: keep the globe background only, but say
+    // why in the console so a silent failure is diagnosable.
+    console.warn('IceFlow: globe context unavailable', err);
   }
 }
 
