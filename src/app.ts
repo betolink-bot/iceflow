@@ -291,7 +291,9 @@ export async function startApp(): Promise<void> {
           import('./data/itslive/cog-reader'),
           import('./data/itslive/adapter'),
         ])
-          .then(async ([{ RemoteCog }, { readComponents }]) => {
+          .then(([mods, adapterMods]) => {
+            const { RemoteCog } = mods as typeof import('./data/itslive/cog-reader');
+            const { readComponents } = adapterMods as typeof import('./data/itslive/adapter');
             const vx = await RemoteCog.open(d.components.vx);
             const vy = await RemoteCog.open(d.components.vy);
             const c = await readComponents(d, { vx, vy }, bbox, {
