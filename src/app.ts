@@ -435,6 +435,9 @@ export async function startApp(): Promise<void> {
       // On a hemisphere-wide view a region that only grazes the edge would
       // starve the one under the centre.
       minOverlapFraction: 0.05,
+      // The camera's actual target, not the bbox midpoint (which drifts far
+      // south on a wide globe view).
+      viewCenter: map ? { lon: map.getCenter().lng, lat: map.getCenter().lat } : undefined,
     });
     if (selection.regions.length === 0) {
       // Nothing intersects: keep the nearest region as the camera hint but

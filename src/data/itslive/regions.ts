@@ -139,6 +139,14 @@ export interface SelectRegionsOptions {
    * covering the centre are always kept.
    */
   minOverlapFraction?: number;
+  /**
+   * The point the camera is actually looking at (lon, lat). The viewport
+   * bbox midpoint is not it on a wide globe view (the visible hemisphere is
+   * foreshortened toward the horizon), so a region under the true centre
+   * would otherwise not be recognised as containing it. Defaults to the
+   * bbox centre.
+   */
+  viewCenter?: { lon: number; lat: number };
 }
 
 export interface RegionSelection {
@@ -161,8 +169,8 @@ export function selectRegions(
   extents: readonly RegionExtent[],
   opts: SelectRegionsOptions = {},
 ): RegionSelection {
-  const { maxRegions = 2, fallback = 'nearest', minOverlapFraction = 0 } = opts;
-  const center = bboxCenter(viewport);
+  const { maxRegions = 2, fallback = 'nearest', minOverlapFraction = 0, viewCenter } = opts;
+  const center = viewCenter ?? bboxCenter(viewport);
   const vpArea = Math.max(1e-9, bboxArea(viewport));
   const scored: { ext: RegionExtent; contains: boolean; overlap: number }[] = [];
   for (const ext of extents) {
