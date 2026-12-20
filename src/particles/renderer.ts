@@ -59,12 +59,12 @@ export class TrailRenderer {
     this.particleCount = opts.particleCount;
 
     this.fadeProgram = linkProgram(gl, QUAD_VERT, FADE_FRAG, 'fade');
-    this.drawProgram = linkProgram(
-      gl,
-      opts.globe ? `#define GLOBE\n${DRAW_VERT}` : DRAW_VERT,
-      DRAW_FRAG,
-      'draw',
-    );
+    // `#version` must be the first directive in a shader, so the GLOBE define
+    // is inserted right after it, never prepended.
+    const drawVertex = opts.globe
+      ? DRAW_VERT.replace('#version 300 es', '#version 300 es\n#define GLOBE')
+      : DRAW_VERT;
+    this.drawProgram = linkProgram(gl, drawVertex, DRAW_FRAG, 'draw');
     this.fadeUniforms = uniformLocations(gl, this.fadeProgram, ['u_prev', 'u_fade']);
     const drawNames = [
       'u_state', 'u_stateSize', 'u_pointSize',
