@@ -168,22 +168,30 @@ export class ParticleSimulation {
   }): void {
     const gl = this.gl;
     const write = 1 - this.current;
+    gl.getError(); // drain stale errors so the checkpoints below are attributable
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.stateFbo[write]!);
     gl.useProgram(this.simProgram);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.state[this.current]!);
     gl.uniform1i(this.simUniforms.u_state!, 0);
+    const e1 = gl.getError();
     this.bindField(this.simUniforms, args.field, args.mapA, args.mapB, 1, args.speed);
+    const e2 = gl.getError();
     gl.uniform1f(this.simUniforms.u_dt!, args.dt);
     gl.uniform1f(this.simUniforms.u_yearsPerSecond!, args.yearsPerSecond);
     gl.uniform1f(this.simUniforms.u_seed!, this.seed + this.frame * 0.618);
     gl.uniform1i(this.simUniforms.u_mode!, 0);
     gl.uniform1f(this.simUniforms.u_maxAge!, args.maxAge);
+    const e3 = gl.getError();
     gl.viewport(0, 0, this.size.width, this.size.height);
     this.drawQuad(this.simProgram);
+    const e4 = gl.getError();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.current = write;
     this.frame++;
+    if (e1 || e2 || e3 || e4) {
+      console.warn('IceFlow sim step errors', { bind: e1, field: e2, uniforms: e3, draw: e4 });
+    }
   }
 
   private bindField(
