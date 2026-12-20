@@ -35,11 +35,10 @@ export const DEFAULT_SETTINGS: Settings = {
   particleCount: 10000,
   yearsPerSecond: 20,
   // Per-second trail retention, frame-rate independent: the app applies
-  // pow(trailLength, dt) each frame. 0.93 gives streaks that live a few
-  // seconds (half-life ~9 s): long enough to read as flow, short enough that
-  // additive accumulation does not bleach the hue to white. The slider still
-  // reaches the long-lived end for a Nullschool-style dense look.
-  trailLength: 0.93,
+  // pow(trailLength, dt) each frame. 0.97 (half-life ~23 s) makes particles
+  // read as connected streamlines instead of dots; the "over" RGB blend keeps
+  // the hue from bleaching to white at this length.
+  trailLength: 0.97,
   paused: false,
   fieldResolution: 512,
   speedFloor: DEFAULT_SPEED_FLOOR,
