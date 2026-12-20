@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:browser": "playwright test",
     "probe:itslive": "tsx scripts/probe-itslive.ts"
   },
   "dependencies": {
@@ -18,7 +19,9 @@
     "topojson-client": "^3.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/geojson": "^7946.0.16",
+    "@types/node": "^26.6.12",
     "@types/proj4": "^2.5.6",
     "@types/topojson-client": "^3.1.5",
     "proj4": "^2.15.0",

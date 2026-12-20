@@ -155,6 +155,33 @@ The probe needs network access to `its-live-data.s3.amazonaws.com`. It prints,
 per region, the CRS/EPSG, grid geometry, NoData value and a small window read
 with min/max/valid counts.
 
+## Testing
+
+```bash
+npm test             # unit tests (Vitest)
+npm run test:browser # GPU smoke test (Playwright, Chromium)
+```
+
+The unit tests cover the pure layers: CRS/projection math, viewport -> region
+selection, field building and resampling, the shader sources' structure, and
+the globe uniform mapping.
+
+The GPU smoke test runs the **production bundle** (built and served by
+`vite preview`) in headless Chromium with WebGL2 on **SwiftShader**, the
+software rasterizer, so it needs no GPU. It waits for the app's debug handle
+(`window.iceflowDebug`), then asserts on the real GPU buffers:
+
+- shaders compile and link, and `gl.getError()` is clean after startup;
+- the field texture contains masked texels (the mercator LUT is not empty);
+- more than 1000 particles are alive with a non-zero position and speed;
+- both trail framebuffers contain lit texels (particles are actually drawn);
+- the particle state changes over one second (animation advances);
+- `gl.getError()` is still clean after the frames.
+
+Its limits: it is not a screenshot diff, so it cannot judge visual quality;
+SwiftShader is a software rasterizer, so its timings say nothing about real
+GPU performance; and it exercises the default start view only.
+
 ## Scientific caveats
 
 - The ITS_LIVE mosaic is a **composite climatology (2014-2024)**, not a

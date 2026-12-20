@@ -1,0 +1,301 @@
+/**
+ * GPU smoke test: loads the real production bundle in Chromium (WebGL2 on
+ * SwiftShader), waits for the app's debug handle and asserts on the actual GPU
+ * buffers instead of screenshots. It catches the regressions unit tests cannot
+ * see: shader link failures, an empty field/mercator LUT, particles that never
+ * spawn, trails that never draw.
+ *
+ * The field comes from public S3, so waiting for `window.iceflowDebug` uses a
+ * generous timeout.
+ */
+
+import { test, expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+/** Shape of the debug handle published by src/app.ts. */
+interface IceflowDebug {
+  gl: WebGL2RenderingContext;
+  simulation(): {
+    currentStateTexture: WebGLTexture;
+    size: { width: number; height: number };
+    particleCount: number;
+  };
+  renderer(): {
+    trailFbos: [WebGLFramebuffer, WebGLFramebuffer];
+  };
+  primary(): {
+    fieldTexture: WebGLTexture;
+    width: number;
+    height: number;
+    field: { validCount: number };
+  } | null;
+}
+
+declare global {
+  interface Window {
+    iceflowDebug?: IceflowDebug;
+  }
+}
+
+/** Time for the app to start and load its field from S3. */
+const STARTUP_TIMEOUT_MS = 75_000;
+
+/**
+ * Read the particle state texture (RGBA32F) back into JS. Returns the flat
+ * Float32Array as a plain number[].
+ */
+async function readStateTexture(
+  page: Page,
+  width: number,
+  height: number,
+): Promise<number[]> {
+  return page.evaluate(
+    ({ width, height }) => {
+      const debug = window.iceflowDebug!;
+      const gl = debug.gl;
+      const fbo = gl.createFramebuffer();
+      if (!fbo) throw new Error('could not create readback framebuffer');
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(
+        gl.FRAMEBUFFER,
+        gl.COLOR_ATTACHMENT0,
+        gl.TEXTURE_2D,
+        debug.simulation().currentStateTexture,
+        0,
+      );
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(fbo);
+        throw new Error(`state readback framebuffer incomplete: 0x${status.toString(16)}`);
+      }
+      const out = new Float32Array(width * height * 4);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, out);
+      const err = gl.getError();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fbo);
+      if (err !== gl.NO_ERROR) throw new Error(`state readPixels error 0x${err.toString(16)}`);
+      return Array.from(out);
+    },
+    { width, height },
+  );
+}
+
+/**
+ * Count field texels whose mask (b channel) is > 0, reading back the real
+ * `primary().fieldTexture`.
+ *
+ * Preferred path: attach the RGBA32F field texture to a framebuffer and
+ * readPixels into an RGBA32F buffer. Some drivers cannot read back float
+ * color buffers; then the texture is drawn through a NEAREST `texelFetch`
+ * into an RGBA8 target and that is read back instead.
+ */
+async function countMaskedFieldTexels(page: Page, width: number, height: number): Promise<number> {
+  return page.evaluate(
+    ({ width, height }) => {
+      const debug = window.iceflowDebug!;
+      const gl = debug.gl;
+      const fieldTexture = debug.primary()!.fieldTexture;
+
+      // --- Preferred: direct RGBA32F readback ---------------------------
+      const fbo = gl.createFramebuffer();
+      if (fbo) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fieldTexture, 0);
+        const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        if (status === gl.FRAMEBUFFER_COMPLETE) {
+          const data = new Float32Array(width * height * 4);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, data);
+          const err = gl.getError();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.deleteFramebuffer(fbo);
+          if (err === gl.NO_ERROR) {
+            let masked = 0;
+            for (let i = 0; i < width * height; i++) if (data[i * 4 + 2]! > 0) masked++;
+            return masked;
+          }
+        } else {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.deleteFramebuffer(fbo);
+        }
+      }
+
+      // --- Fallback: NEAREST sampler into an RGBA8 target ---------------
+      const compile = (type: number, source: string): WebGLShader => {
+        const shader = gl.createShader(type);
+        if (!shader) throw new Error('could not create shader');
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          throw new Error(gl.getShaderInfoLog(shader) ?? 'shader compile failed');
+        }
+        return shader;
+      };
+      const program = gl.createProgram();
+      if (!program) throw new Error('could not create program');
+      gl.attachShader(
+        program,
+        compile(
+          gl.VERTEX_SHADER,
+          `#version 300 es
+in vec2 a_pos;
+void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`,
+        ),
+      );
+      gl.attachShader(
+        program,
+        compile(
+          gl.FRAGMENT_SHADER,
+          `#version 300 es
+precision highp float;
+uniform sampler2D u_field;
+out vec4 outColor;
+void main() {
+  vec4 s = texelFetch(u_field, ivec2(gl_FragCoord.xy), 0);
+  outColor = vec4(s.b, s.b, s.b, 1.0);
+}`,
+        ),
+      );
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(program) ?? 'program link failed');
+      }
+
+      const target = gl.createTexture();
+      if (!target) throw new Error('could not create fallback target');
+      gl.bindTexture(gl.TEXTURE_2D, target);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      const targetFbo = gl.createFramebuffer();
+      if (!targetFbo) throw new Error('could not create fallback framebuffer');
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+      const targetStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (targetStatus !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error(`fallback framebuffer incomplete: 0x${targetStatus.toString(16)}`);
+      }
+
+      const quad = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      gl.viewport(0, 0, width, height);
+      gl.useProgram(program);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, fieldTexture);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_field'), 0);
+      const loc = gl.getAttribLocation(program, 'a_pos');
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      const px = new Uint8Array(width * height * 4);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const err = gl.getError();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(targetFbo);
+      gl.deleteTexture(target);
+      gl.deleteBuffer(quad);
+      gl.deleteProgram(program);
+      if (err !== gl.NO_ERROR) throw new Error(`fallback readPixels error 0x${err.toString(16)}`);
+
+      let masked = 0;
+      for (let i = 0; i < width * height; i++) if (px[i * 4]! > 0) masked++;
+      return masked;
+    },
+    { width, height },
+  );
+}
+
+/** Count trail texels with any non-zero colour across both trail buffers. */
+async function countLitTrailTexels(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const debug = window.iceflowDebug!;
+    const gl = debug.gl;
+    const width = gl.drawingBufferWidth;
+    const height = gl.drawingBufferHeight;
+    let lit = 0;
+    for (const fbo of debug.renderer().trailFbos) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      const px = new Uint8Array(width * height * 4);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      for (let i = 0; i < width * height; i++) {
+        if (px[i * 4]! + px[i * 4 + 1]! + px[i * 4 + 2]! > 0) lit++;
+      }
+    }
+    return lit;
+  });
+}
+
+// One page load for the whole file: every assertion shares the same app run.
+test.describe.configure({ mode: 'serial' });
+
+test('GPU smoke: shaders link, field loads, particles move, trails draw', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.goto('/');
+  // The debug handle is published once the app has started the render loop;
+  // the field itself loads from S3 first, so allow a long wait.
+  await page.waitForFunction(() => Boolean(window.iceflowDebug?.primary()), null, {
+    timeout: STARTUP_TIMEOUT_MS,
+  });
+
+  // Spawn fills the state texture progressively, so poll until particles are
+  // alive rather than sampling the first frame.
+  const simSize = await page.evaluate(() => window.iceflowDebug!.simulation().size);
+  await expect
+    .poll(
+      async () => {
+        const state = await readStateTexture(page, simSize.width, simSize.height);
+        let alive = 0;
+        for (let i = 0; i < simSize.width * simSize.height; i++) {
+          const x = state[i * 4] ?? 0;
+          const y = state[i * 4 + 1] ?? 0;
+          if ((state[i * 4 + 3] ?? 0) > 0 && (x !== 0 || y !== 0)) alive++;
+        }
+        return alive;
+      },
+      { timeout: 30_000 },
+    )
+    .toBeGreaterThan(1000);
+
+  // --- Shaders link, no GL error after startup -------------------------
+  expect(await page.evaluate(() => window.iceflowDebug!.gl.getError())).toBe(0);
+  // A failed shader compile/link throws during startup, so the handle would
+  // not exist; surface any uncaught page error explicitly.
+  expect(pageErrors).toEqual([]);
+
+  // --- Field texture is real ------------------------------------------
+  const fieldSize = await page.evaluate(() => {
+    const p = window.iceflowDebug!.primary()!;
+    return { width: p.width, height: p.height };
+  });
+  expect(await countMaskedFieldTexels(page, fieldSize.width, fieldSize.height)).toBeGreaterThan(0);
+
+  // --- Particles alive ------------------------------------------------
+  const state = await readStateTexture(page, simSize.width, simSize.height);
+  let moving = 0;
+  for (let i = 0; i < simSize.width * simSize.height; i++) {
+    const x = state[i * 4] ?? 0;
+    const y = state[i * 4 + 1] ?? 0;
+    const speed = state[i * 4 + 3] ?? 0;
+    if (speed > 0 && (x !== 0 || y !== 0)) moving++;
+  }
+  expect(moving).toBeGreaterThan(1000);
+
+  // --- Trails draw ----------------------------------------------------
+  expect(await countLitTrailTexels(page)).toBeGreaterThan(0);
+
+  // --- Animation advances ---------------------------------------------
+  const before = await readStateTexture(page, simSize.width, simSize.height);
+  await page.waitForTimeout(1000);
+  const after = await readStateTexture(page, simSize.width, simSize.height);
+  let changed = 0;
+  for (let i = 0; i < before.length; i++) if (before[i] !== after[i]) changed++;
+  expect(changed).toBeGreaterThan(0);
+
+  // --- No GL error after frames ---------------------------------------
+  expect(await page.evaluate(() => window.iceflowDebug!.gl.getError())).toBe(0);
+});
