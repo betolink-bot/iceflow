@@ -286,13 +286,13 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
         }
       };
       map.once('load', () => done({ map, mod }));
-      map.once('error', () => {
-        // Style/tile errors are non-fatal: keep the map if it exists.
-        if (map.loaded()) done({ map, mod });
-        else done(null);
-      });
-      // Fallback if neither fires quickly (headless / no GL in the browser).
-      setTimeout(() => done(map.loaded() ? { map, mod } : null), 8000);
+      // Any non-fatal map error means the style is up (the map draws its
+      // background and responds to interaction), so keep it: dropping it
+      // here would disable viewport-driven field rebuilds.
+      map.once('error', () => done({ map, mod }));
+      // Fallback if neither fires quickly (globe projection can defer the
+      // 'load' event): keep the map if its style is up, else drop it.
+      setTimeout(() => done(map.isStyleLoaded() ? { map, mod } : null), 8000);
     });
   } catch {
     return null;
