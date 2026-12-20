@@ -652,13 +652,6 @@ export async function startApp(): Promise<void> {
     if (settings.paused || moving || !uniforms || !primary) return;
     const j = currentJacobian(primary.crs);
     if (!j) return;
-    // Hairline particle size, Nullschool-style: ~1 px at normal zoom with a
-    // mild zoom-based growth, capped at 2 px. The field reads through density
-    // and brightness buildup, not through fat dots.
-    const zoomNorm = Math.min(1, Math.max(0, (map ? map.getZoom() : view.zoom) / 12));
-    // Hairline dots: at most 1.5 px. Wider dots stack several particles per
-    // texel and bleach the additive trail to white.
-    const pointSize = Math.min(1.5, Math.max(1, 1 + zoomNorm * 0.5));
     gl.getError(); // drain
     simulation.step({
       field: uniforms,
@@ -678,6 +671,7 @@ export async function startApp(): Promise<void> {
     const proj = map ? readGlobeProjectionData(map.transform) : null;
     renderer.render({
       stateTexture: simulation.currentStateTexture,
+      previousStateTexture: simulation.previousStateTexture,
       stateSize: simulation.size,
       field: uniforms,
       mapA: mat2ToGL(clip.a),
@@ -685,7 +679,6 @@ export async function startApp(): Promise<void> {
       speed: speedScale(),
       // Retention per second: frame-rate independent trail decay.
       fade: Math.pow(settings.trailLength, dt),
-      pointSize,
       // GLOBE path when available; the affine uniforms above stay as the
       // documented fallback for transforms without projection data.
       globe: proj

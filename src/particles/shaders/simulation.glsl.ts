@@ -165,13 +165,20 @@ void main() {
 `;
 
 /**
- * Vertex pass for drawing particles as points: reads state, converts RP to
- * clip space (globe matrix or affine fallback), colors by log speed.
- * Used to draw into the trail FBO.
+ * Vertex pass for drawing trails as line segments (Nullschool style).
  *
- * Particles below the floor are parked outside the clip volume even if a
- * stale state texel still carries them (belt and braces: the simulation
- * already respawns them), so nothing below the floor is ever drawn.
+ * Drawn with gl.LINES and 2 * particleCount vertices: for particle i, vertex
+ * 2i is its PREVIOUS position (the other half of the state ping-pong) and
+ * vertex 2i+1 its CURRENT one, so each trail is one short connected segment
+ * instead of a fading sequence of dots. Both endpoints are projected with the
+ * same function (globe or affine) and colored with the current speed, so a
+ * segment is a single hue.
+ *
+ * Segments that would be fake are parked outside the clip volume
+ * (vec4(2, 2, 0, 1)): dead particles, particles below the floor, points behind
+ * the globe, and teleports (a respawn jumps the position far away, which would
+ * otherwise draw one long line across the map) -- detected by comparing the
+ * two endpoints' NDC distance against SEGMENT_MAX_NDC.
  */
 export const DRAW_VERT = /* glsl */ `#version 300 es
 ${GLSL_COMMON}
@@ -179,28 +186,41 @@ ${GLSL_COMMON}
 ${GLSL_GLOBE}
 #endif
 uniform sampler2D u_state;
+uniform sampler2D u_prevState;
 uniform vec2 u_stateSize;   // particle state texture size (w, h)
-uniform float u_pointSize;
+// Max NDC distance between a segment's endpoints; longer means a teleport
+// (respawn) and the segment is dropped. 0.08 NDC is ~a few pixels to a few
+// tens of pixels depending on the viewport.
+const float SEGMENT_MAX_NDC = 0.08;
 out vec3 v_color;
 void main() {
-  ivec2 texel = ivec2(gl_VertexID % int(u_stateSize.x), gl_VertexID / int(u_stateSize.x));
-  vec4 state = texelFetch(u_state, texel, 0);
+  int particle = gl_VertexID / 2;
+  // Even vertex: previous position; odd vertex: current position.
+  bool isCurrent = (gl_VertexID % 2) == 1;
+  ivec2 texel = ivec2(particle % int(u_stateSize.x), particle / int(u_stateSize.x));
+  vec4 curr = texelFetch(u_state, texel, 0);
+  vec4 prev = texelFetch(u_prevState, texel, 0);
   // Dead particles (respawn failed) sit at (0,0) with zero speed; park them
-  // outside the clip volume instead of drawing a dot at the pole.
-  bool dead = state.a <= 0.0 && state.rg == vec2(0.0);
-  bool belowFloor = state.a < u_speedFloor;
+  // outside the clip volume instead of drawing at the pole.
+  bool dead = (curr.a <= 0.0 && curr.rg == vec2(0.0)) || (prev.a <= 0.0 && prev.rg == vec2(0.0));
+  bool belowFloor = curr.a < u_speedFloor;
 #ifdef GLOBE
-  bool hidden = rpBehindGlobe(state.rg);
+  bool hidden = rpBehindGlobe(curr.rg) || rpBehindGlobe(prev.rg);
 #else
   bool hidden = false;
 #endif
-  if (dead || belowFloor || hidden) {
+  // Both endpoints go through the same projection (globe or affine); a
+  // segment whose NDC length is implausibly large is a respawn teleport.
+  vec2 clipCurr = rpToClip(curr.rg);
+  vec2 clipPrev = rpToClip(prev.rg);
+  bool teleported = distance(clipCurr, clipPrev) > SEGMENT_MAX_NDC;
+  if (dead || belowFloor || hidden || teleported) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
   } else {
-    gl_Position = vec4(rpToClip(state.rg), 0.0, 1.0);
+    gl_Position = vec4(isCurrent ? clipCurr : clipPrev, 0.0, 1.0);
   }
-  gl_PointSize = u_pointSize;
-  v_color = rampColor(speedToT(state.a));
+  // One hue per segment: both endpoints use the CURRENT speed.
+  v_color = rampColor(speedToT(curr.a));
 }
 `;
 

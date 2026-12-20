@@ -18,15 +18,16 @@ export interface RampStop {
 }
 
 /**
- * Default speed floor (m/yr): slower ice is treated as NoData. 100 m/yr is
- * well above ITS_LIVE's formal error for the 120 m mosaic (tens of m/yr on
- * slow ice) and below the speed of all but the slowest outlet glaciers, so it
- * hides stagnant ice without cutting real flow.
+ * Default speed floor (m/yr): slower ice is treated as NoData. 25 m/yr is
+ * above ITS_LIVE's formal error for the 120 m mosaic (tens of m/yr on slow
+ * ice) but low enough that the interior ice sheet (tens of m/yr) is
+ * populated, not just the fast outlet margins. It is a display choice; the UI
+ * lists other floors (SPEED_FLOORS).
  */
-export const DEFAULT_SPEED_FLOOR = 100;
+export const DEFAULT_SPEED_FLOOR = 25;
 /** Default upper end of the color scale (m/yr). */
 /** Default top of the color ramp (m/yr). 1k, not 3k: typical Greenland ice at
- * 100-500 m/yr then lands in the green-to-yellow band, and only the fastest
+ * 25-500 m/yr then spans the blue-to-yellow band, and only the fastest
  * outlet glaciers reach the warm end. Values above it are clamped. */
 export const DEFAULT_SPEED_CAP = 1000;
 /** Floor values offered by the UI (m/yr). */
@@ -35,10 +36,11 @@ export const SPEED_FLOORS = [10, 25, 50, 100, 200, 500] as const;
 /**
  * Blue -> cyan -> green -> yellow -> orange -> magenta, log-spaced.
  *
- * The green stop starts at t = 0.2 and holds to t = 0.6 (a plateau), so every
- * typical 200-500 m/yr ice cell (~t = 0.20-0.56 with the defaults) renders
- * green: slow ice is blue/teal, fast ice yellow/orange, and the geometric
- * middle of [floor, cap] (t = 0.5) is green as well.
+ * The green stop starts at t = 0.2 and holds to t = 0.6 (a plateau), so
+ * mid-range ice renders green: slow ice is blue/teal, fast ice yellow/orange,
+ * and the geometric middle of [floor, cap] (t = 0.5) is green as well. With
+ * the defaults (25..1000 m/yr) the plateau covers ~52-229 m/yr, i.e. the
+ * interior-sheet speeds the 25 m/yr floor newly admits sit in the green.
  */
 export const RAMP_STOPS: RampStop[] = [
   { t: 0.0, color: [0.05, 0.08, 0.35] },

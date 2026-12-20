@@ -5,9 +5,9 @@
  *   1. fade:   draw a fullscreen quad sampling the previous trail with a
  *              per-frame decay factor (trail length control) into the write
  *              buffer.
- *   2. draw:   draw every particle as a GL point into the same write buffer
- *              (vertex shader reads the state texture), additive blending,
- *              log-scaled color ramp.
+ *   2. draw:   draw every particle as a short GL line segment (vertex shader
+ *              reads the current and previous state textures), additive
+ *              blending, log-scaled color ramp.
  *   3. output: composite the trail onto the default framebuffer.
  *
  * Particles that land on invalid data are respawned by the simulation, and a
@@ -67,7 +67,7 @@ export class TrailRenderer {
     this.drawProgram = linkProgram(gl, drawVertex, DRAW_FRAG, 'draw');
     this.fadeUniforms = uniformLocations(gl, this.fadeProgram, ['u_prev', 'u_fade']);
     const drawNames = [
-      'u_state', 'u_stateSize', 'u_pointSize',
+      'u_state', 'u_prevState', 'u_stateSize',
       'u_vxvy', 'u_fieldBBox', 'u_mapA', 'u_mapB', 'u_fieldSize',
       'u_speedFloor', 'u_speedCap',
     ];
@@ -93,9 +93,9 @@ export class TrailRenderer {
     if (!vao) throw new GlError('Could not create VAO');
     this.emptyVao = vao;
     // Mercator LUT sampler (GLOBE path): the unit is fixed, the texture is
-    // bound per field in render().
+    // bound per field in render() (unit 3, after state, prevState and field).
     gl.useProgram(this.drawProgram);
-    gl.uniform1i(this.drawUniforms.u_mercator!, 2);
+    gl.uniform1i(this.drawUniforms.u_mercator!, 3);
 
     this.trails = [
       createTrailTexture(gl, this.width, this.height),
@@ -137,13 +137,14 @@ export class TrailRenderer {
    */
   render(args: {
     stateTexture: WebGLTexture;
+    /** Previous-frame state (the other ping-pong texture): segment start points. */
+    previousStateTexture: WebGLTexture;
     stateSize: { width: number; height: number };
     field: { texture: WebGLTexture; bbox: [number, number, number, number]; width: number; height: number };
     mapA: Float32Array;
     mapB: [number, number];
     speed: { floor: number; cap: number };
     fade: number;
-    pointSize: number;
     /**
      * GLOBE path uniforms (matrix, horizon plane, mercator LUT). Required when
      * the renderer was created with `globe: true`; ignored otherwise.
@@ -177,18 +178,20 @@ export class TrailRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, args.stateTexture);
     gl.uniform1i(this.drawUniforms.u_state!, 0);
-    gl.uniform2f(this.drawUniforms.u_stateSize!, args.stateSize.width, args.stateSize.height);
-    gl.uniform1f(this.drawUniforms.u_pointSize!, args.pointSize);
     gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, args.previousStateTexture);
+    gl.uniform1i(this.drawUniforms.u_prevState!, 1);
+    gl.uniform2f(this.drawUniforms.u_stateSize!, args.stateSize.width, args.stateSize.height);
+    gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, args.field.texture);
-    gl.uniform1i(this.drawUniforms.u_vxvy!, 1);
+    gl.uniform1i(this.drawUniforms.u_vxvy!, 2);
     gl.uniform4f(this.drawUniforms.u_fieldBBox!, ...args.field.bbox);
     gl.uniform2f(this.drawUniforms.u_fieldSize!, args.field.width, args.field.height);
     gl.uniform1f(this.drawUniforms.u_speedFloor!, args.speed.floor);
     gl.uniform1f(this.drawUniforms.u_speedCap!, args.speed.cap);
     if (args.globe) {
       const g = args.globe;
-      gl.activeTexture(gl.TEXTURE2);
+      gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, g.mercatorTexture);
       gl.uniformMatrix4fv(this.drawUniforms.u_projection_matrix!, false, g.mainMatrix);
       gl.uniform4f(
@@ -212,7 +215,8 @@ export class TrailRenderer {
     gl.uniform2f(this.drawUniforms.u_mapB!, args.mapB[0], args.mapB[1]);
     gl.bindVertexArray(this.emptyVao);
     const eBefore = gl.getError();
-    gl.drawArrays(gl.POINTS, 0, this.particleCount);
+    // Two vertices per particle: 2i = previous position, 2i+1 = current.
+    gl.drawArrays(gl.LINES, 0, this.particleCount * 2);
     const eAfter = gl.getError();
     if (eBefore || eAfter) console.warn('IceFlow draw pass errors', { before: eBefore, after: eAfter, globe: Boolean(args.globe) });
     gl.bindVertexArray(null);

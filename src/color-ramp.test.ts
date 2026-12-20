@@ -78,13 +78,15 @@ describe('rampColor', () => {
     expect(mid[1]).toBeGreaterThan(0.8); // strong green
     expect(mid[0]).toBeLessThan(0.5); // little red
     expect(mid[2]).toBeLessThan(0.4); // little blue
-    // ...and typical interior ice lands in the green neighbourhood. With the
-    // 1k cap, 500 m/yr (fast ice) sits in yellow-green, so it is checked
-    // separately instead of being forced into pure green.
+    // ...and typical ice lands in the green neighbourhood. With the 25 m/yr
+    // floor and 1k cap, 200 m/yr sits inside the green plateau (t~0.56) and
+    // 350 m/yr is already fast ice (t~0.72, green shading to yellow), so the
+    // upper bound stops before the yellow stop at t=0.82 rather than forcing
+    // 350 into pure green.
     for (const speed of [200, 350]) {
       const t = speedToT(speed);
       expect(t).toBeGreaterThan(0.2);
-      expect(t).toBeLessThan(0.65);
+      expect(t).toBeLessThan(0.82);
       const c = rampColor(t);
       expect(c[1]).toBeGreaterThan(c[0]);
       expect(c[1]).toBeGreaterThan(c[2]);

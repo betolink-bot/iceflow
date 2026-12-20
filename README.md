@@ -89,13 +89,15 @@ asked for while one is in flight runs once afterwards.
 
 ### Speed floor and color scale
 
-Velocities below the **speed floor** (default **100 m/yr**, configurable in the
+Velocities below the **speed floor** (default **25 m/yr**, configurable in the
 UI) are treated as invalid: a pixel is valid only if it is not NoData *and*
 `|V| >= floor`. Particles never spawn below the floor, are killed and respawned
 when they enter it (the same path as NoData), and are never drawn below it.
+25 m/yr keeps the slow interior of the ice sheets (tens of m/yr) populated
+while staying above the mosaic's noise on stagnant ice.
 
-The color ramp is logarithmic over `[floor, cap]` (cap default **3000 m/yr**,
-also configurable). The legend shows the actual range (e.g. `100 - 3k m/yr`)
+The color ramp is logarithmic over `[floor, cap]` (cap default **1000 m/yr**,
+also configurable). The legend shows the actual range (e.g. `25 - 1k m/yr`)
 with ticks positioned on the same log scale as the shader, so legend and
 particle colors cannot drift apart.
 
@@ -137,9 +139,12 @@ never smear across NoData regions.
 WebGL2, float render targets (`EXT_color_buffer_float` is required; the app
 shows a clear error if it is missing). Trails use two RGBA8 ping-pong
 framebuffers: a fade pass decays the previous frame by a frame-rate-independent
-factor, particles are drawn additively as ~1.75 px points colored by the
-log-scaled magnitude ramp, and the trail is composited over the map. There are
-no per-particle CPU updates.
+factor, then each particle is drawn additively as a short **line segment** from
+its previous position (the other half of the state ping-pong) to its current
+one, colored by the log-scaled magnitude ramp. Segments whose endpoints are
+implausibly far apart in clip space (a respawn teleport), or that are dead,
+below the floor or behind the globe, are parked outside the clip volume
+instead of drawn. There are no per-particle CPU updates.
 
 ## Running
 
@@ -175,12 +180,18 @@ software rasterizer, so it needs no GPU. It waits for the app's debug handle
 - the field texture contains masked texels (the mercator LUT is not empty);
 - more than 1000 particles are alive with a non-zero position and speed;
 - both trail framebuffers contain lit texels (particles are actually drawn);
+- the draw program links with the LINES path: its vertex shader pairs two
+  vertices per particle from `gl_VertexID`, binds `u_prevState` and has no
+  `gl_PointSize`;
 - the particle state changes over one second (animation advances);
 - `gl.getError()` is still clean after the frames.
 
 Its limits: it is not a screenshot diff, so it cannot judge visual quality;
 SwiftShader is a software rasterizer, so its timings say nothing about real
-GPU performance; and it exercises the default start view only.
+GPU performance; and it exercises the default start view only. It also cannot
+see "teleport artifacts": the segment-rejection branch in the draw shader is
+checked structurally (unit tests) and the program is checked to link, but
+whether a given frame would have drawn a long fake line is not asserted.
 
 ## Scientific caveats
 
@@ -192,8 +203,8 @@ GPU performance; and it exercises the default start view only.
 - Velocities are **metres per year**; nothing here is real-time motion.
 - NoData regions (ice-free land, ocean, masked gaps) are excluded from the
   field and particles are never spawned or advected into them.
-- **Slow ice is hidden by design.** The speed floor (100 m/yr by default)
-  discards slow-flowing ice to make fast outlet glaciers stand out. Lower it to
+- **Slow ice is hidden by design.** The speed floor (25 m/yr by default)
+  discards slow-flowing ice to make outlet glaciers stand out. Lower it to
   see slower motion; it is a display choice, not a property of the data.
 - The color scale is logarithmic over `[floor, cap]`; values outside that range
   share the end colors.
@@ -202,14 +213,16 @@ GPU performance; and it exercises the default start view only.
 
 ## Verification notes
 
-- `npm run build` and `npm test` run in this environment.
+- `npm run build`, `npm test` and `npm run test:browser` run in this
+  environment (the browser test on Chromium's SwiftShader software WebGL2).
 - `npm run probe:itslive` reads the real remote COGs (RGI05A and RGI01A by
   default): per-file CRS, grid, NoData and a small window read are printed, and
   the CRS is not assumed to be EPSG:3413.
 - The globe projection helpers and the RP -> lon/lat -> mercator chain are unit
   tested (the mercator step against MapLibre's own `MercatorCoordinate`).
-- **WebGL2 rendering and GLSL compilation could not be executed here**: the
-  sandbox has no GPU/WebGL2 context and no GLSL compiler. The shader sources are
-  checked structurally by the unit tests (version directive, no removed
-  `texture2D` builtins, precision ordering, ramp table consistency), but the
-  rendered result has not been visually verified.
+- The shader sources are checked structurally by the unit tests (version
+  directive, no removed `texture2D` builtins, precision ordering, ramp table
+  consistency, LINES vertex pairing) and the GPU smoke test links the real
+  programs on SwiftShader. Behaviour SwiftShader cannot check (how a segment
+  looks on a real GPU, whether the teleport threshold is visually right) is
+  not verified.

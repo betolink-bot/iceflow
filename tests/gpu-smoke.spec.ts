@@ -22,6 +22,7 @@ interface IceflowDebug {
   };
   renderer(): {
     trailFbos: [WebGLFramebuffer, WebGLFramebuffer];
+    drawProgram: WebGLProgram;
   };
   primary(): {
     fieldTexture: WebGLTexture;
@@ -343,6 +344,29 @@ test('GPU smoke: shaders link, field loads, particles move, trails draw', async 
   // --- Trails draw ----------------------------------------------------
   // Poll: the trail buffers need a few frames of particle drawing to light up.
   await expect.poll(() => countLitTrailTexels(page), { timeout: 15_000 }).toBeGreaterThan(0);
+
+  // --- Draw program is the LINES path ----------------------------------
+  // The program links (startup would have thrown otherwise); its vertex
+  // shader must be the segment renderer: previous-state sampler bound, no
+  // point size, and the two vertices per particle come from gl_VertexID.
+  const drawProgram = await page.evaluate(() => {
+    const debug = window.iceflowDebug!;
+    const gl = debug.gl;
+    const program = debug.renderer().drawProgram;
+    const shaders = gl.getAttachedShaders(program) ?? [];
+    const vertex = shaders.find((s) => gl.getShaderParameter(s, gl.SHADER_TYPE) === gl.VERTEX_SHADER);
+    return {
+      linked: gl.getProgramParameter(program, gl.LINK_STATUS) as boolean,
+      source: vertex ? (gl.getShaderSource(vertex) ?? '') : '',
+      prevStateLocation: gl.getUniformLocation(program, 'u_prevState'),
+      pointSizeLocation: gl.getUniformLocation(program, 'u_pointSize'),
+    };
+  });
+  expect(drawProgram.linked).toBe(true);
+  expect(drawProgram.source).toContain('gl_VertexID / 2');
+  expect(drawProgram.source).not.toContain('gl_PointSize');
+  expect(drawProgram.prevStateLocation).not.toBeNull();
+  expect(drawProgram.pointSizeLocation).toBeNull();
 
   // --- Animation advances ---------------------------------------------
   const before = await readStateTexture(page, simSize.width, simSize.height);

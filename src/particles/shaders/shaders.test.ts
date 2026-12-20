@@ -9,7 +9,9 @@
  *  - a precision qualifier for float is declared before any float uniform in
  *    fragment shaders (fragment shaders have no default float precision);
  *  - uniforms/functions are declared before use;
- *  - the GLSL color ramp table matches RAMP_STOPS in src/color-ramp.ts.
+ *  - the GLSL color ramp table matches RAMP_STOPS in src/color-ramp.ts;
+ *  - the draw pass renders line segments (LINES vertex pairing, teleport
+ *    rejection), not points.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -94,5 +96,44 @@ describe('shader sources', () => {
     expect(c).toMatch(/log\(max\(u_speedFloor, 1\.0\)\)/);
     expect(c).toMatch(/log\(max\(u_speedCap/);
     expect(c).not.toMatch(/log\(3000\.0\)/);
+  });
+});
+
+describe('line-segment draw pass', () => {
+  it('pairs two vertices per particle: previous then current state', () => {
+    const c = code(DRAW_VERT);
+    // Particle index and endpoint selector come from the vertex id.
+    expect(c).toMatch(/int particle = gl_VertexID \/ 2;/);
+    expect(c).toMatch(/bool isCurrent = \(gl_VertexID % 2\) == 1;/);
+    // Both state textures are sampled at the same texel, and each endpoint
+    // takes its position from one of them.
+    expect(c).toMatch(/texelFetch\(u_state, texel, 0\)/);
+    expect(c).toMatch(/texelFetch\(u_prevState, texel, 0\)/);
+    expect(c).toMatch(/isCurrent \? clipCurr : clipPrev/);
+  });
+
+  it('projects both endpoints with the same function', () => {
+    const c = code(DRAW_VERT);
+    expect(c).toMatch(/vec2 clipCurr = rpToClip\(curr\.rg\);/);
+    expect(c).toMatch(/vec2 clipPrev = rpToClip\(prev\.rg\);/);
+    // One hue per segment: the color comes from the current speed only.
+    expect(c).toMatch(/v_color = rampColor\(speedToT\(curr\.a\)\);/);
+  });
+
+  it('drops teleports, dead, below-floor and hidden segments', () => {
+    const c = code(DRAW_VERT);
+    expect(c).toMatch(/const float SEGMENT_MAX_NDC = 0\.08;/);
+    expect(c).toMatch(/bool teleported = distance\(clipCurr, clipPrev\) > SEGMENT_MAX_NDC;/);
+    expect(c).toMatch(/bool dead =/);
+    expect(c).toMatch(/bool belowFloor = curr\.a < u_speedFloor;/);
+    expect(c).toMatch(/bool hidden =/);
+    expect(c).toMatch(/if \(dead \|\| belowFloor \|\| hidden \|\| teleported\)/);
+    expect(c).toMatch(/gl_Position = vec4\(2\.0, 2\.0, 0\.0, 1\.0\);/);
+  });
+
+  it('no longer uses point rendering', () => {
+    const c = code(DRAW_VERT);
+    expect(c).not.toMatch(/gl_PointSize/);
+    expect(c).not.toMatch(/u_pointSize/);
   });
 });

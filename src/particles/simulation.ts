@@ -130,6 +130,15 @@ export class ParticleSimulation {
   }
 
   /**
+   * The other half of the ping-pong pair: after a step it holds every
+   * particle's position from before that integration, which is exactly the
+   * start point of the trail segment the draw pass renders.
+   */
+  get previousStateTexture(): WebGLTexture {
+    return this.state[1 - this.current]!;
+  }
+
+  /**
    * Fill the spawn texture by rejection sampling inside the valid mask and
    * copy it into both state textures. Called on first load and whenever the
    * particle count changes; a field swap alone keeps the existing state.
