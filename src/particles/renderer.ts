@@ -275,7 +275,10 @@ export function createMercatorLutTexture(
   data: Float32Array,
   linear = true,
 ): WebGLTexture {
-  return createFloatTexture(gl, width, height, { linear, data });
+  // Two floats per texel (mercator x, y): upload as RG32F, not RGBA32F, or
+  // the upload is short by half and raises INVALID_OPERATION, leaving the
+  // LUT empty (which culls every particle as "behind the globe").
+  return createFloatTexture(gl, width, height, { linear, data, channels: 2 });
 }
 
 /**
