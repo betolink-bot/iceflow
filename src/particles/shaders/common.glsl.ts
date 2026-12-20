@@ -34,6 +34,12 @@ uniform float u_speedFloor;
 uniform float u_speedCap;
 
 // Convert an RP point to clip space.
+// Forward declaration: the globe implementation lives in GLSL_GLOBE, which is
+// included after this common block (GLSL requires a declaration before use).
+#ifdef GLOBE
+vec2 rpToClipGlobe(vec2 rp);
+#endif
+
 vec2 rpToClip(vec2 rp) {
 #ifdef GLOBE
   return rpToClipGlobe(rp);
