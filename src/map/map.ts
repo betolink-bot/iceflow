@@ -263,20 +263,22 @@ export async function createMap(container: HTMLElement, center: { lon: number; l
       interactive: true,
     });
     // 3D globe like Earth Nullschool / Windy. MapLibre v5 exposes this as
-    // setProjection (not a constructor option). The particle layer is a 2D
-    // overlay; the Jacobian is fit from real project/unproject samples of
-    // the globe transform and degrades gracefully near the horizon.
-    map.setProjection({ type: 'globe' });
-    // Geographic context: a bundled 110m land outline (no external tiles,
-    // so it works offline and in sandboxes) plus a graticule, which is what
-    // makes the globe's curvature readable. 'style.load' fires reliably even
-    // when the full 'load' event is delayed; if the style is already loaded
-    // (cached) run immediately.
-    const addContext = () => {
+    // setProjection (not a constructor option), and it mutates the style, so
+    // it must run only once the style is loaded (calling it earlier throws
+    // "Style is not done loading" and would abort map creation).
+    const applyGlobe = () => {
+      try {
+        map.setProjection({ type: 'globe' });
+      } catch (err) {
+        console.warn('IceFlow: globe projection unavailable, staying 2D', err);
+      }
+      // Geographic context: a bundled 110m land outline (no external tiles,
+      // so it works offline and in sandboxes) plus a graticule, which is
+      // what makes the globe's curvature readable.
       void addGlobeContext(map);
     };
-    if (map.isStyleLoaded()) addContext();
-    else map.once('style.load', addContext);
+    if (map.isStyleLoaded()) applyGlobe();
+    else map.once('style.load', applyGlobe);
     return await new Promise((resolve) => {
       let settled = false;
       const done = (result: { map: import('maplibre-gl').Map; mod: typeof import('maplibre-gl') } | null) => {
