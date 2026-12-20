@@ -279,7 +279,14 @@ export function gridLonLatBBox(crs: Crs, grid: GridGeometry): LonLatBBox {
     p.x <= maxX &&
     p.y >= minY &&
     p.y <= maxY;
-  const containsPole = inside(crs.forward(0, 90)) || inside(crs.forward(0, -90));
+  // A polar mosaic encircles the pole only when the pole's projected position
+  // lies inside the grid AND the projection is a polar aspect (stereographic
+  // about a pole). A UTM grid can contain (0,0) for the pole in its rectangle
+  // without encircling it, which would wrongly claim every longitude.
+  const polarAspect =
+    crs.definition.proj === 'stere' && Math.abs(Math.abs(crs.definition.lat0 ?? 90) - 90) < 1e-6;
+  const containsPole =
+    polarAspect && (inside(crs.forward(0, 90)) || inside(crs.forward(0, -90)));
 
   const lons: number[] = [];
   let minLat = Infinity;
