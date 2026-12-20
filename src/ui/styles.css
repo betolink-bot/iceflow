@@ -53,11 +53,58 @@ body {
   user-select: none;
 }
 
+.panel-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.panel-title {
+  flex: 1;
+  min-width: 0;
+}
+
 .panel-header h1 {
   margin: 0;
   font-size: 18px;
   letter-spacing: 0.03em;
   color: var(--accent);
+}
+
+/* Chevron toggle: the whole header row stays visible when collapsed. */
+.collapse-toggle {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.collapse-toggle:hover {
+  border-color: var(--accent);
+}
+
+/* Collapsed: keep the title, the toggle and the status line; hide controls
+ * and legend so the panel shrinks to a compact status strip. */
+.panel.collapsed .controls,
+.panel.collapsed .legend {
+  display: none;
+}
+
+.panel.collapsed .dataset-id {
+  margin-bottom: 0;
+}
+
+.panel.collapsed .status {
+  border-top: none;
+  margin-top: 4px;
+  padding-top: 0;
 }
 
 .dataset-id {
@@ -134,6 +181,14 @@ body {
 
 .status.error {
   color: var(--error);
+}
+
+/* Sticky degraded-mode note under the status line. */
+.status-note {
+  margin-top: 4px;
+  font-size: 10px;
+  color: #e0b35a;
+  overflow-wrap: anywhere;
 }
 
 .status.loading::after {

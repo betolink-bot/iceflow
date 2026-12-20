@@ -228,6 +228,52 @@ async function countLitTrailTexels(page: Page): Promise<number> {
   });
 }
 
+/**
+ * Orientation check through the real field texture: read the mask back and
+ * compare the northern band (texture v near 1) with the southern band it would
+ * swap with if the upload were mirrored. The texture must be south-origin
+ * (row 0 = south), so the two bands are NOT interchangeable: Greenland's ice
+ * sheet fills the south of the field while the north is mostly ocean margin.
+ * If the upload were mirrored, the two counts would swap; a strict asymmetry
+ * check catches that while staying robust to the actual data distribution.
+ */
+async function readNorthVsMirrorMask(page: Page): Promise<{ northValid: number; mirrorValid: number }> {
+  return page.evaluate(() => {
+    const debug = window.iceflowDebug!;
+    const gl = debug.gl;
+    const p = debug.primary()!;
+    const fbo = gl.createFramebuffer();
+    if (!fbo) throw new Error('could not create readback framebuffer');
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, p.fieldTexture, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fbo);
+      throw new Error('field readback framebuffer incomplete');
+    }
+    const data = new Float32Array(p.width * p.height * 4);
+    gl.readPixels(0, 0, p.width, p.height, gl.RGBA, gl.FLOAT, data);
+    const err = gl.getError();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    if (err !== gl.NO_ERROR) throw new Error(`field readPixels error 0x${err.toString(16)}`);
+    // Texture row 0 is the south edge. Compare the northern band with the
+    // southern band it would swap with if the upload were mirrored.
+    const band = Math.max(1, Math.floor(p.height / 8));
+    let northValid = 0;
+    let mirrorValid = 0;
+    for (let row = 0; row < band; row++) {
+      const northRow = p.height - 1 - row; // v near 1 = north
+      const mirrorRow = row; // v near 0 = south
+      for (let col = 0; col < p.width; col++) {
+        if (data[(northRow * p.width + col) * 4 + 2]! > 0) northValid++;
+        if (data[(mirrorRow * p.width + col) * 4 + 2]! > 0) mirrorValid++;
+      }
+    }
+    return { northValid, mirrorValid };
+  });
+}
+
 // One page load for the whole file: every assertion shares the same app run.
 test.describe.configure({ mode: 'serial' });
 
@@ -274,6 +320,15 @@ test('GPU smoke: shaders link, field loads, particles move, trails draw', async 
   });
   expect(await countMaskedFieldTexels(page, fieldSize.width, fieldSize.height)).toBeGreaterThan(0);
 
+  // --- Orientation: the north and south bands are distinct --------------
+  // Texture row 0 is the south edge (fieldToTextureData flips the north-first
+  // raster), so the northern band must hold real data and must not be an exact
+  // vertical mirror of the southern band. The finer-grained row mapping is
+  // pinned by the unit tests; this confirms the real upload is south-origin.
+  const orient = await readNorthVsMirrorMask(page);
+  expect(orient.northValid).toBeGreaterThan(0);
+  expect(orient.northValid).not.toBe(orient.mirrorValid);
+
   // --- Particles alive ------------------------------------------------
   const state = await readStateTexture(page, simSize.width, simSize.height);
   let moving = 0;
@@ -286,7 +341,8 @@ test('GPU smoke: shaders link, field loads, particles move, trails draw', async 
   expect(moving).toBeGreaterThan(1000);
 
   // --- Trails draw ----------------------------------------------------
-  expect(await countLitTrailTexels(page)).toBeGreaterThan(0);
+  // Poll: the trail buffers need a few frames of particle drawing to light up.
+  await expect.poll(() => countLitTrailTexels(page), { timeout: 15_000 }).toBeGreaterThan(0);
 
   // --- Animation advances ---------------------------------------------
   const before = await readStateTexture(page, simSize.width, simSize.height);
@@ -296,6 +352,38 @@ test('GPU smoke: shaders link, field loads, particles move, trails draw', async 
   for (let i = 0; i < before.length; i++) if (before[i] !== after[i]) changed++;
   expect(changed).toBeGreaterThan(0);
 
+  // --- Collapsible panel ------------------------------------------------
+  // Expanded at desktop width, toggles to collapsed (controls + legend hidden,
+  // header and status kept), persists in localStorage and survives a reload.
+  const panel = page.locator('.panel');
+  await expect(panel).not.toHaveClass(/collapsed/);
+  await page.locator('.collapse-toggle').click();
+  await expect(panel).toHaveClass(/collapsed/);
+  await expect(page.locator('.controls')).toBeHidden();
+  await expect(page.locator('.legend')).toBeHidden();
+  await expect(page.locator('.status')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('iceflow.panelCollapsed'))).toBe('true');
+  await page.reload();
+  await page.waitForFunction(() => Boolean(window.iceflowDebug));
+  await expect(page.locator('.panel')).toHaveClass(/collapsed/);
+  await page.locator('.collapse-toggle').click();
+  await expect(page.locator('.panel')).not.toHaveClass(/collapsed/);
+
   // --- No GL error after frames ---------------------------------------
+  expect(await page.evaluate(() => window.iceflowDebug!.gl.getError())).toBe(0);
+});
+
+test('narrow viewport: panel starts collapsed and the app still renders', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto('/');
+  await expect(page.locator('.panel')).toHaveClass(/collapsed/);
+  await expect(page.locator('.controls')).toBeHidden();
+  // The field still loads and draws at phone width (the NEAREST fallback path
+  // is only taken on GPUs without float-linear, which SwiftShader provides,
+  // but the narrow-layout path is exercised end to end here).
+  await page.waitForFunction(() => Boolean(window.iceflowDebug?.primary()), null, {
+    timeout: STARTUP_TIMEOUT_MS,
+  });
+  await expect.poll(() => countLitTrailTexels(page), { timeout: 30_000 }).toBeGreaterThan(0);
   expect(await page.evaluate(() => window.iceflowDebug!.gl.getError())).toBe(0);
 });

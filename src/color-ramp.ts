@@ -29,14 +29,22 @@ export const DEFAULT_SPEED_CAP = 3000;
 /** Floor values offered by the UI (m/yr). */
 export const SPEED_FLOORS = [10, 25, 50, 100, 200, 500] as const;
 
-/** Blue -> cyan -> green -> yellow -> orange -> magenta, log-spaced. */
+/**
+ * Blue -> cyan -> green -> yellow -> orange -> magenta, log-spaced.
+ *
+ * The green stop starts at t = 0.2 and holds to t = 0.6 (a plateau), so every
+ * typical 200-500 m/yr ice cell (~t = 0.20-0.56 with the defaults) renders
+ * green: slow ice is blue/teal, fast ice yellow/orange, and the geometric
+ * middle of [floor, cap] (t = 0.5) is green as well.
+ */
 export const RAMP_STOPS: RampStop[] = [
   { t: 0.0, color: [0.05, 0.08, 0.35] },
-  { t: 0.2, color: [0.0, 0.45, 0.85] },
-  { t: 0.4, color: [0.0, 0.8, 0.75] },
+  { t: 0.1, color: [0.0, 0.45, 0.85] },
+  { t: 0.18, color: [0.0, 0.8, 0.75] },
+  { t: 0.2, color: [0.35, 0.9, 0.25] },
   { t: 0.6, color: [0.35, 0.9, 0.25] },
-  { t: 0.8, color: [1.0, 0.85, 0.1] },
-  { t: 0.92, color: [1.0, 0.45, 0.05] },
+  { t: 0.82, color: [1.0, 0.85, 0.1] },
+  { t: 0.93, color: [1.0, 0.45, 0.05] },
   { t: 1.0, color: [0.95, 0.15, 0.5] },
 ];
 

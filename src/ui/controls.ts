@@ -31,7 +31,10 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   particleCount: 25000,
   yearsPerSecond: 20,
-  trailLength: 0.9,
+  // Per-second trail retention, frame-rate independent: the app applies
+  // pow(trailLength, dt) each frame. 0.97 gives long-lived Nullschool-style
+  // streaks (half-life ~23 s); the slider still reaches 0.98 for longer.
+  trailLength: 0.97,
   paused: false,
   fieldResolution: 512,
   speedFloor: DEFAULT_SPEED_FLOOR,
@@ -46,6 +49,13 @@ export interface StatusInfo {
   error?: string | null;
   fieldResolution?: { width: number; height: number; level?: number };
   message?: string;
+  /**
+   * A sticky note shown below the status line until replaced or cleared with
+   * null (e.g. "float-linear filtering unavailable: using NEAREST"). Unlike
+   * `message` it survives later status updates, so a degraded-mode warning is
+   * not wiped by the next field load.
+   */
+  note?: string | null;
 }
 
 export interface ControlsCallbacks {
@@ -56,6 +66,29 @@ export interface ControlsHandle {
   element: HTMLElement;
   setStatus: (status: StatusInfo) => void;
   getSettings: () => Settings;
+}
+
+/** Where the collapsed/expanded state is remembered across reloads. */
+export const COLLAPSED_STORAGE_KEY = 'iceflow.panelCollapsed';
+/** Below this viewport width the panel starts collapsed. */
+export const COLLAPSE_BREAKPOINT_PX = 640;
+
+/** Read the persisted collapse state; `null` when nothing (or garbage) is stored. */
+function readStoredCollapsed(storage: Storage | null): boolean | null {
+  try {
+    const raw = storage?.getItem(COLLAPSED_STORAGE_KEY);
+    return raw === 'true' ? true : raw === 'false' ? false : null;
+  } catch {
+    return null; // localStorage can throw (private mode, disabled storage)
+  }
+}
+
+function writeStoredCollapsed(storage: Storage | null, collapsed: boolean): void {
+  try {
+    storage?.setItem(COLLAPSED_STORAGE_KEY, String(collapsed));
+  } catch {
+    // Persistence is best-effort; the toggle still works for this session.
+  }
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -81,10 +114,45 @@ export function createControls(
 
   const emit = () => cb.onSettingsChange({ ...settings });
 
+  // The panel element exists first: the collapse toggle below mutates it.
+  const element = el('div', { class: 'panel' });
+
+  // Collapsible panel ------------------------------------------------------
+  // Header toggle (chevron), persisted in localStorage; starts collapsed on
+  // narrow screens so the panel does not cover the map on phones.
+  let storage: Storage | null = null;
+  try {
+    storage = window.localStorage;
+  } catch {
+    storage = null;
+  }
+  const stored = readStoredCollapsed(storage);
+  let collapsed =
+    stored ?? (typeof window !== 'undefined' ? window.innerWidth < COLLAPSE_BREAKPOINT_PX : false);
+
+  const collapseBtn = el('button', {
+    class: 'collapse-toggle',
+    type: 'button',
+    'aria-expanded': String(!collapsed),
+    'aria-label': 'Toggle controls',
+    title: 'Collapse / expand controls',
+  });
+  const applyCollapsed = (next: boolean, persist: boolean) => {
+    collapsed = next;
+    element.classList.toggle('collapsed', collapsed);
+    collapseBtn.textContent = collapsed ? '▸' : '▾';
+    collapseBtn.setAttribute('aria-expanded', String(!collapsed));
+    if (persist) writeStoredCollapsed(storage, collapsed);
+  };
+  collapseBtn.addEventListener('click', () => applyCollapsed(!collapsed, true));
+
   // Header
   const header = el('div', { class: 'panel-header' }, [
-    el('h1', {}, ['IceFlow']),
-    el('div', { class: 'dataset-id', title: 'ITS_LIVE dataset id' }, [datasetId]),
+    el('div', { class: 'panel-title' }, [
+      el('h1', {}, ['IceFlow']),
+      el('div', { class: 'dataset-id', title: 'ITS_LIVE dataset id' }, [datasetId]),
+    ]),
+    collapseBtn,
   ]);
 
   // Particle count
@@ -185,6 +253,8 @@ export function createControls(
 
   // Status
   const status = el('div', { class: 'status', role: 'status', 'aria-live': 'polite' }, ['Loading...']);
+  // Sticky note under the status line (degraded-mode warnings); hidden when empty.
+  const statusNote = el('div', { class: 'status-note', hidden: '' });
 
   // Legend: the ramp spans [floor, cap], ticks are placed at their true
   // (log-scale) positions instead of six evenly spaced labels.
@@ -199,7 +269,8 @@ export function createControls(
     el('div', { class: 'row' }, [pauseBtn]),
   ]);
 
-  const element = el('div', { class: 'panel' }, [header, controls, status, legend]);
+  element.append(header, controls, status, statusNote, legend);
+  applyCollapsed(collapsed, false);
 
   return {
     element,
@@ -216,6 +287,10 @@ export function createControls(
       status.textContent = parts.length ? parts.join(' | ') : 'Ready';
       status.classList.toggle('error', Boolean(info.error));
       status.classList.toggle('loading', Boolean(info.loading));
+      if (info.note !== undefined) {
+        statusNote.textContent = info.note ?? '';
+        statusNote.hidden = !info.note;
+      }
     },
   };
 }

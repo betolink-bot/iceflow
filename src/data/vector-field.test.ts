@@ -12,6 +12,7 @@ import {
   resampleVectorField,
   sampleField,
 } from './vector-field';
+import { fieldToTextureData } from './field-builder';
 import type { VectorField } from './vector-field';
 
 const NO_DATA = -32767;
@@ -164,5 +165,46 @@ describe('sampleField', () => {
       noData: NO_DATA,
     });
     expect(sampleField(masked, 0.5, 0.5).mask).toBe(0);
+  });
+});
+
+describe('orientation convention (row 0 = north, shader v = 0 = south)', () => {
+  // 1 column x 4 rows, bbox 0..4 in northing: only the NORTHERN row (row 0,
+  // y in [3, 4]) is valid. Row 0 is north because the GeoTIFF GeoTransform has
+  // a negative Y step. The other rows are NoData, not zero (0 m/yr is valid).
+  const northOnly: VectorField = buildVectorField({
+    vx: new Float32Array([50, NO_DATA, NO_DATA, NO_DATA]),
+    vy: new Float32Array([0, NO_DATA, NO_DATA, NO_DATA]),
+    width: 1,
+    height: 4,
+    bbox: { minX: 0, minY: 0, maxX: 1, maxY: 4 },
+    noData: NO_DATA,
+  });
+
+  it('samples a north-only field as valid at a northern RP point', () => {
+    // RP y = 4 is the north edge; the shader v for it is (4 - 0) / 4 = 1
+    // (v = 1 at the north edge), which lands exactly on source row 0.
+    const vNorth = (4 - 0) / 4;
+    const north = sampleField(northOnly, 0.5, vNorth);
+    expect(north.mask).toBe(1);
+    expect(north.vx).toBeCloseTo(50);
+  });
+
+  it('samples the mirrored (southern) RP point as invalid', () => {
+    // The vertically mirrored position: RP y = 0 -> shader v = 0, which lands
+    // on the southern row (row 3 from the north), a NoData row.
+    const south = sampleField(northOnly, 0.5, 0);
+    expect(south.mask).toBe(0);
+    expect(south.vx).toBe(0);
+  });
+
+  it('uploads the field texture south-origin (row 0 of the texture is the south row)', () => {
+    const tex = fieldToTextureData(northOnly);
+    // Texture row 0 must be the southern, invalid row...
+    expect(tex[2]).toBe(0);
+    // ...and the last texture row the northern, valid one.
+    const last = (northOnly.height - 1) * northOnly.width * 4;
+    expect(tex[last + 2]).toBe(1);
+    expect(tex[last]).toBeCloseTo(50);
   });
 });

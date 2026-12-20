@@ -43,19 +43,35 @@ export function fieldFromComponents(
   return applySpeedFloor(field, opts.speedFloor ?? 0);
 }
 
-/** Interleave vx/vy/mask into the RGBA32F layout the shaders sample. */
+/**
+ * Interleave vx/vy/mask into the RGBA32F layout the shaders sample.
+ *
+ * Row order: VectorField storage is row 0 = north, but the shader samples the
+ * texture with v = 0 at the south edge (rpToFieldUV: v = (rpY - minY) / spanY,
+ * so v = 1 is north). WebGL's texImage2D maps the FIRST data row to texture
+ * coordinate t = 0 (it treats data as bottom-up), so the array must be
+ * south-first: this function flips it once, here. The mercator LUT
+ * (app.ts `mercatorLutData`) is built south-first too, so the field texture,
+ * the LUT and the spawn/simulation sampling all agree on the same v.
+ */
 export function fieldToTextureData(field: VectorField): Float32Array {
   const n = field.width * field.height;
   const out = new Float32Array(n * 4);
-  for (let i = 0; i < n; i++) {
-    const o = i * 4;
-    if (field.mask[i]) {
-      out[o] = field.vx[i] ?? 0;
-      out[o + 1] = field.vy[i] ?? 0;
-      out[o + 2] = 1;
-      out[o + 3] = field.magnitude[i] ?? 0;
+  const { width, height } = field;
+  for (let row = 0; row < height; row++) {
+    // Source row 0 is north; destination row 0 is south.
+    const srcRow = height - 1 - row;
+    for (let col = 0; col < width; col++) {
+      const i = srcRow * width + col;
+      const o = (row * width + col) * 4;
+      if (field.mask[i]) {
+        out[o] = field.vx[i] ?? 0;
+        out[o + 1] = field.vy[i] ?? 0;
+        out[o + 2] = 1;
+        out[o + 3] = field.magnitude[i] ?? 0;
+      }
+      // masked texels stay (0, 0, 0, 0)
     }
-    // masked texels stay (0, 0, 0, 0)
   }
   return out;
 }

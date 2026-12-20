@@ -156,6 +156,15 @@ export async function startApp(): Promise<void> {
     return;
   }
   const caps = checkCapabilities(gl);
+  if (!caps.floatLinear) {
+    // Degraded but supported mode: without OES_texture_float_linear the field
+    // and mercator LUT fall back to NEAREST (sampleField does its own bilinear
+    // from texel fetches, so field sampling stays smooth). Say so instead of
+    // silently rendering a slightly blockier field.
+    controls.setStatus({
+      note: 'Float-linear filtering unavailable (OES_texture_float_linear): using NEAREST sampling.',
+    });
+  }
   let simulation: ParticleSimulation;
   let renderer: TrailRenderer;
 
@@ -315,7 +324,15 @@ export async function startApp(): Promise<void> {
       }
     });
 
-  /** Mercator LUT: field texel centre -> web mercator [0,1]^2 (y south). */
+  /**
+   * Mercator LUT: field texel centre -> web mercator [0,1]^2 (y south).
+   *
+   * Row order must match the field texture that `fieldToTextureData` uploads
+   * (row 0 = south, see the orientation convention in vector-field.ts): the
+   * shader samples both textures at the same UV, and `rpToFieldUV` is
+   * v = (rpY - minY) / spanY with v = 0 at the south edge. j = 0 is therefore
+   * the SOUTH edge, and texImage2D's bottom-up row order puts it at v = 0.
+   */
   const mercatorLutData = (crs: Crs, bbox: BBox, width: number, height: number): Float32Array => {
     const out = new Float32Array(width * height * 2);
     const { minX, minY, maxX, maxY } = bbox;
@@ -373,7 +390,11 @@ export async function startApp(): Promise<void> {
     const crs = createCrs(res.epsg);
     const fieldTexture = createFieldTexture(gl, built.width, built.height, fieldToTextureData(built), caps.floatLinear);
     const lut = mercatorLutData(crs, built.bbox, built.width, built.height);
-    const mercatorTexture = createMercatorLutTexture(gl, built.width, built.height, lut, true);
+    // Without OES_texture_float_linear a LINEAR float texture is an
+    // INVALID_OPERATION that leaves the LUT empty (every particle is then
+    // culled as "behind the globe"). NEAREST is fine: the LUT is one entry per
+    // field texel, so the error is at most half a texel.
+    const mercatorTexture = createMercatorLutTexture(gl, built.width, built.height, lut, caps.floatLinear);
     const coarseTexture = createFloatTexture1(gl, coarseFieldData(built.bbox));
     return {
       region,
@@ -631,16 +652,11 @@ export async function startApp(): Promise<void> {
     if (settings.paused || moving || !uniforms || !primary) return;
     const j = currentJacobian(primary.crs);
     if (!j) return;
-    // Particle size adapts to the view so the velocity field stays visible at
-    // every zoom: the globe's on-screen area scales roughly with the square of
-    // the projected sphere radius (a function of zoom), and the same particle
-    // budget spread over a bigger screen needs bigger dots to read as a field.
-    // Bounded to [1.5, 6] px so it is neither invisible nor a blob.
-    const dotAreaPx = Math.pow(
-      Math.min(1, Math.max(0, (map ? map.getZoom() : view.zoom) / 12)),
-      2,
-    );
-    const pointSize = Math.min(6, Math.max(1.5, 1.5 + 4.5 * dotAreaPx));
+    // Hairline particle size, Nullschool-style: ~1 px at normal zoom with a
+    // mild zoom-based growth, capped at 2 px. The field reads through density
+    // and brightness buildup, not through fat dots.
+    const zoomNorm = Math.min(1, Math.max(0, (map ? map.getZoom() : view.zoom) / 12));
+    const pointSize = Math.min(2, Math.max(1, 1 + zoomNorm));
     gl.getError(); // drain
     simulation.step({
       field: uniforms,

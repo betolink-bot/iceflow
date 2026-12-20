@@ -3,7 +3,8 @@
  *
  * Coordinate spaces used by the shaders:
  *  - RP space: the region's projected CRS metres (particles live here).
- *  - field UV:  [0,1]^2 across the vector-field texture (u east, v south).
+ *  - field UV:  [0,1]^2 across the vector-field texture (u east, v south:
+ *    v = 0 at the south edge, matching the south-origin texture upload).
  *  - mercator:  web-mercator [0,1]^2 (y south, MapLibre's convention).
  *  - clip space: WebGL NDC.
  *
@@ -48,12 +49,14 @@ vec2 rpToClip(vec2 rp) {
 #endif
 }
 
-// Field UV in [0,1] for an RP point (u east, v south i.e. row 0 = north).
+// Field UV in [0,1] for an RP point (u east, v south: v = 0 is the SOUTH edge,
+// v = 1 north). The field texture is uploaded south-origin to match (see the
+// orientation convention in src/data/vector-field.ts).
 vec2 rpToFieldUV(vec2 rp) {
   vec2 mn = u_fieldBBox.xy;
   vec2 mx = u_fieldBBox.zw;
   vec2 n = (rp - mn) / max(mx - mn, vec2(1e-6));
-  return vec2(n.x, 1.0 - n.y);
+  return vec2(n.x, n.y);
 }
 
 // Bilinear sample with mask: returns (vx, vy, mask) where mask is the
@@ -95,15 +98,17 @@ vec3 rampColor(float t) {
   vec3 c1 = vec3(0.0, 0.45, 0.85);
   vec3 c2 = vec3(0.0, 0.8, 0.75);
   vec3 c3 = vec3(0.35, 0.9, 0.25);
-  vec3 c4 = vec3(1.0, 0.85, 0.1);
-  vec3 c5 = vec3(1.0, 0.45, 0.05);
-  vec3 c6 = vec3(0.95, 0.15, 0.5);
-  if (t < 0.2) return mix(c0, c1, t / 0.2);
-  if (t < 0.4) return mix(c1, c2, (t - 0.2) / 0.2);
-  if (t < 0.6) return mix(c2, c3, (t - 0.4) / 0.2);
-  if (t < 0.8) return mix(c3, c4, (t - 0.6) / 0.2);
-  if (t < 0.92) return mix(c4, c5, (t - 0.8) / 0.12);
-  return mix(c5, c6, (t - 0.92) / 0.08);
+  vec3 c4 = vec3(0.35, 0.9, 0.25);
+  vec3 c5 = vec3(1.0, 0.85, 0.1);
+  vec3 c6 = vec3(1.0, 0.45, 0.05);
+  vec3 c7 = vec3(0.95, 0.15, 0.5);
+  if (t < 0.1) return mix(c0, c1, t / 0.1);
+  if (t < 0.18) return mix(c1, c2, (t - 0.1) / 0.08);
+  if (t < 0.2) return mix(c2, c3, (t - 0.18) / 0.02);
+  if (t < 0.6) return mix(c3, c4, (t - 0.2) / 0.4);
+  if (t < 0.82) return mix(c4, c5, (t - 0.6) / 0.22);
+  if (t < 0.93) return mix(c5, c6, (t - 0.82) / 0.11);
+  return mix(c6, c7, (t - 0.93) / 0.07);
 }
 `;
 

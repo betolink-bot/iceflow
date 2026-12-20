@@ -6,6 +6,19 @@
  * Units: vx, vy and magnitude are metres per year; grid coordinates are metres
  * in the EPSG:3413 plane. Arrays are row-major, `width * height` elements, row 0
  * at the northern edge of `bbox` (i.e. texel (0,0) is the NW corner).
+ *
+ * ORIENTATION CONVENTION (load-bearing, documented here only):
+ *  - VectorField storage: row 0 = NORTH, the raster's GeoTIFF order (the
+ *    GeoTransform has a negative Y step, so the first row read is the top one).
+ *  - Field texture: data row 0 = SOUTH. `fieldToTextureData` (field-builder.ts)
+ *    flips the rows on upload, because texImage2D maps the first data row to
+ *    texture coordinate t = 0 while the shader samples v = 1 at the north edge
+ *    (`rpToFieldUV`: v = (rpY - minY) / spanY, v = 1 is north).
+ *  - CPU reference `sampleField` below takes v = 0 at the SOUTH edge, the same
+ *    convention as the shader UV, so it validates the GPU sampling exactly.
+ * The mercator LUT is built in the same south-origin texture order (app.ts
+ * `mercatorLutData`), so field sampling, the LUT and the spawn/simulation
+ * sampling all agree. See the pinning test in vector-field.test.ts.
  */
 
 import type { BBox } from './projection';
@@ -209,8 +222,12 @@ export function resampleVectorField(field: VectorField, dstW: number, dstH: numb
 
 /**
  * Bilinear sample of a VectorField at normalized coordinates (u, v) in
- * [0, 1] (u across x/easting, v down y/northing from the north edge). This is
- * the CPU reference for the GPU sampler; returns masked values as zeros.
+ * [0, 1] (u across x/easting, v from the SOUTH edge, matching the shader's
+ * rpToFieldUV so this is an exact CPU reference for the GPU sampler; returns
+ * masked values as zeros).
+ *
+ * Storage is row 0 = north, so v maps to the source row from the bottom:
+ * row = (1 - v) * (height - 1).
  */
 export function sampleField(
   field: VectorField,
@@ -219,7 +236,7 @@ export function sampleField(
 ): { vx: number; vy: number; magnitude: number; mask: number } {
   if (u < 0 || u > 1 || v < 0 || v > 1) return { vx: 0, vy: 0, magnitude: 0, mask: 0 };
   const sx = u * (field.width - 1);
-  const sy = v * (field.height - 1);
+  const sy = (1 - v) * (field.height - 1);
   const x0 = Math.floor(sx);
   const y0 = Math.floor(sy);
   const x1 = Math.min(field.width - 1, x0 + 1);
