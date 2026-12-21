@@ -287,3 +287,225 @@ body {
 .legend-ticks span:last-child {
   transform: translateX(-100%);
 }
+
+/* --- Time-series modal ------------------------------------------------ */
+/* Bottom-right card, non-modal for the map: no overlay, so a click on the
+ * map while it is open updates it in place. Above the panel but it does not
+ * cover it (the panel is top-left). */
+.timeseries-modal {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: min(620px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  backdrop-filter: blur(8px);
+  font-size: 12px;
+  pointer-events: auto;
+  z-index: 5;
+}
+
+.timeseries-modal[hidden] {
+  display: none;
+}
+
+.timeseries-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.timeseries-title {
+  margin: 0;
+  font-size: 14px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.timeseries-subtitle {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.timeseries-close {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.timeseries-close:hover {
+  border-color: var(--accent);
+}
+
+.timeseries-body {
+  margin-top: 8px;
+}
+
+.timeseries-status {
+  padding: 18px 4px;
+  color: var(--muted);
+}
+
+.timeseries-status.loading::after {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  border: 2px solid var(--accent);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  vertical-align: -1px;
+}
+
+.timeseries-status.error {
+  color: var(--error);
+}
+
+.timeseries-detail {
+  margin-top: 8px;
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.timeseries-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 8px 0 0;
+}
+
+.timeseries-summary div {
+  display: flex;
+  gap: 4px;
+}
+
+.timeseries-summary dt {
+  color: var(--muted);
+}
+
+.timeseries-summary dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeseries-footer {
+  margin-top: 8px;
+}
+
+.timeseries-download {
+  padding: 4px 10px;
+  background: #12304a;
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.timeseries-download:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.timeseries-download:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Chart (hand-rolled SVG, see timeseries-chart.ts). */
+.timeseries-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.chart-frame {
+  fill: rgba(10, 24, 38, 0.6);
+  stroke: var(--panel-border);
+}
+
+.chart-grid {
+  stroke: rgba(120, 180, 255, 0.12);
+  stroke-width: 1;
+}
+
+.chart-tick-mark {
+  stroke: var(--muted);
+}
+
+.chart-tick {
+  fill: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-axis-label {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.chart-empty {
+  fill: var(--muted);
+  font-size: 12px;
+}
+
+.chart-cursor {
+  fill: var(--accent);
+}
+
+.chart-tooltip-bg {
+  fill: rgba(8, 16, 26, 0.95);
+  stroke: var(--panel-border);
+}
+
+.chart-tooltip-text {
+  fill: var(--text);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clicked-point marker on the map. MapLibre positions the element itself
+ * (a transform on this element would be overwritten), so the dot is drawn
+ * centred with margin instead. */
+.timeseries-marker {
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: rgba(88, 196, 255, 0.35);
+  box-shadow: 0 0 6px rgba(88, 196, 255, 0.8);
+}
+
+@media (max-width: 720px) {
+  .timeseries-modal {
+    width: calc(100vw - 24px);
+  }
+}
+

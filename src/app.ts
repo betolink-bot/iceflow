@@ -44,6 +44,7 @@ import { TrailRenderer, createFieldTexture, createMercatorLutTexture } from './p
 import { GlError, checkCapabilities, createGLContext, requireFloatRendering } from './particles/gl';
 import { createControls, DEFAULT_SETTINGS } from './ui/controls';
 import type { Settings } from './ui/controls';
+import { createTimeseriesModal } from './ui/timeseries-modal';
 import type { RasterRequest, RasterResponse } from './workers/raster-worker';
 
 /** Debounce for field rebuilds on map move / zoom. */
@@ -156,6 +157,35 @@ export async function startApp(): Promise<void> {
     map.on('move', updateView);
     map.on('zoom', updateView);
     updateView();
+  }
+
+  // --- time-series modal ------------------------------------------------
+  // Clicking the map shows that point's ITS_LIVE velocity time series. The
+  // modal is independent of the particle renderer; the marker hook below is
+  // the only map coupling (the modal itself never imports MapLibre).
+  let clickMarker: import('maplibre-gl').Marker | null = null;
+  const timeseriesModal = createTimeseriesModal({
+    root,
+    onMarker: (point) => {
+      if (!map || !maplibre) return;
+      if (!point) {
+        clickMarker?.remove();
+        clickMarker = null;
+        return;
+      }
+      if (!clickMarker) {
+        const markerEl = document.createElement('div');
+        markerEl.className = 'timeseries-marker';
+        clickMarker = new maplibre.Marker({ element: markerEl });
+      }
+      clickMarker.setLngLat([point.lon, point.lat]).addTo(map);
+    },
+  });
+  if (map) {
+    // A click while the modal is open updates it in place (see the modal doc).
+    map.on('click', (event) => {
+      timeseriesModal.open({ lon: event.lngLat.lng, lat: event.lngLat.lat });
+    });
   }
 
   // --- WebGL ------------------------------------------------------------
@@ -735,6 +765,18 @@ export async function startApp(): Promise<void> {
     renderer: () => renderer,
     primary: () => primary,
     fieldMoving: () => moving,
+    // Time-series modal: the smoke test clicks the map and waits on this,
+    // reading the rendered state instead of scraping the DOM timings.
+    timeseries: () => ({
+      open: timeseriesModal.isOpen(),
+      state: (): 'idle' | 'loading' | 'error' | 'chart' => {
+        const el = timeseriesModal.element;
+        if (el.querySelector('.timeseries-status.loading')) return 'loading';
+        if (el.querySelector('.timeseries-status.error')) return 'error';
+        if (el.querySelector('.timeseries-chart')) return 'chart';
+        return 'idle';
+      },
+    }),
   };
 
   // Resize handling

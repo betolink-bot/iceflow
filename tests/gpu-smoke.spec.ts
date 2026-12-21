@@ -34,6 +34,11 @@ interface IceflowDebug {
   } | null;
   /** True between movestart and moveend. */
   fieldMoving(): boolean;
+  /** Time-series modal state (set by a map click). */
+  timeseries(): {
+    open: boolean;
+    state(): 'idle' | 'loading' | 'error' | 'chart';
+  };
 }
 
 declare global {
@@ -515,5 +520,50 @@ test('narrow viewport: panel starts collapsed and the app still renders', async 
     timeout: STARTUP_TIMEOUT_MS,
   });
   await expect.poll(() => countLitTrailTexels(page), { timeout: 30_000 }).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.iceflowDebug!.gl.getError())).toBe(0);
+});
+
+/**
+ * Time-series modal: a map click opens the modal and it ends up showing the
+ * chart (or at least leaves the loading state with a real message). The cube
+ * is read from public S3 through zarrita in the page, so the wait is generous.
+ * This is the only end-to-end exercise of the Zarr path in a browser.
+ */
+test('map click opens the time-series modal with a chart', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await page.goto('/');
+  await page.waitForFunction(() => Boolean(window.iceflowDebug?.primary()), null, {
+    timeout: STARTUP_TIMEOUT_MS,
+  });
+
+  // Click the map centre (inside the loaded Greenland region, and inside a
+  // datacube: the default view is centred on Greenland).
+  const box = (await page.locator('.map').boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+
+  const modal = page.locator('.timeseries-modal');
+  await expect(modal).toBeVisible();
+  await expect(page.locator('.timeseries-title')).toContainText('Velocity time series at');
+  expect(await page.evaluate(() => window.iceflowDebug!.timeseries().open)).toBe(true);
+
+  // Wait until the read settles. A cube covers the centre of the default
+  // Greenland view, so the end state is the chart; a stuck "loading" or an
+  // error would be a failure (it would mean the browser Zarr/CORS path broke).
+  await expect
+    .poll(() => page.evaluate(() => window.iceflowDebug!.timeseries().state()), {
+      timeout: 120_000,
+      intervals: [500, 1000, 2000],
+    })
+    .toBe('chart');
+  await expect(page.locator('.timeseries-chart .chart-line')).toHaveCount(1);
+  await expect(page.locator('.timeseries-summary')).toBeVisible();
+  await expect(page.locator('.timeseries-download')).toBeEnabled();
+
+  // Escape closes it and removes the marker.
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+  expect(await page.evaluate(() => window.iceflowDebug!.timeseries().open)).toBe(false);
+  expect(pageErrors).toEqual([]);
   expect(await page.evaluate(() => window.iceflowDebug!.gl.getError())).toBe(0);
 });
