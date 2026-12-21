@@ -7,10 +7,11 @@
  *   v             [time, y, x] int16 velocity magnitude, m/yr, missing -32767
  *   date_center   [time] int64, "nanoseconds since 1970-01-01" (units-driven)
  *   date_dt       [time] float32, days between the two acquisitions
+ *   satellite_img1 [time] fixed-length strings, e.g. "2A" (not every cube has it)
  *
- * Only the metadata, the two axes, the date vectors and ONE v column are
- * fetched (HTTP Range requests through zarrita's FetchStore): a whole cube is
- * tens of GB, a single time series is a few hundred KB.
+ * Only the metadata, the two axes, the 1D date/satellite vectors and ONE v
+ * column are fetched (HTTP Range requests through zarrita's FetchStore): a
+ * whole cube is tens of GB, a single time series is a few hundred KB.
  *
  * The per-observation velocity error (`v_error`, same layout as v) is NOT
  * read: it would be a second data column per request, and the speed chart is
@@ -75,6 +76,12 @@ export interface SpeedObservation {
   days: number;
   /** Index in the cube's time axis (so the raw row can be inspected). */
   timeIndex: number;
+  /**
+   * Satellite that acquired image 1, as a display name ("Sentinel 2",
+   * "Landsat 8", or "code XYZ" for an unknown code). Empty string when the
+   * cube has no satellite_img1 array.
+   */
+  satellite: string;
 }
 
 /** One point's time series, plus what was read to get it. */
@@ -191,7 +198,52 @@ export function nearestCell(
   return { xIndex, yIndex, x: xAxis[xIndex]!, y: yAxis[yIndex]! };
 }
 
-// --- dates -------------------------------------------------------------------
+// --- satellite ----------------------------------------------------------------
+
+/**
+ * satellite_img1 code -> short display name.
+ *
+ * The cube stores the satellite as a short string code (fixed-length UTF-32),
+ * not an integer: Landsat is the platform number ("5", "7", "8", "9"), the
+ * Sentinels are platform + letter ("1A", "2B", ...). The mapping was derived
+ * from a live Greenland cube, whose sibling `mission_img1` codes are "L"
+ * (Landsat) and "S" (Sentinel) and whose `sensor_img1` codes are "C"/"E"/"T"
+ * (Landsat instruments) and "MSI" (Sentinel 2); it matches what the ITS_LIVE
+ * viewer (mappin) displays for the same codes. Unknown codes fall back to
+ * "code <value>" so a new platform is visible, never silently mislabelled.
+ */
+const SATELLITE_NAMES: Readonly<Record<string, string>> = {
+  '1A': 'Sentinel 1',
+  '1B': 'Sentinel 1',
+  '1C': 'Sentinel 1',
+  '2A': 'Sentinel 2',
+  '2B': 'Sentinel 2',
+  '2C': 'Sentinel 2',
+  '4': 'Landsat 4',
+  '5': 'Landsat 5',
+  '7': 'Landsat 7',
+  '8': 'Landsat 8',
+  '9': 'Landsat 9',
+};
+
+/**
+ * Display name for one satellite_img1 code. Codes are trimmed (fixed-length
+ * strings are space/NUL padded); "" means the cube has no satellite data and
+ * maps to "".
+ */
+export function satelliteName(code: string): string {
+  const clean = code.replace(/\0/g, '').trim();
+  if (!clean) return '';
+  return SATELLITE_NAMES[clean] ?? `code ${clean}`;
+}
+
+/** Read one string element of a zarrita string chunk (.get for the v3 classes). */
+export function stringAt(data: unknown, index: number): string {
+  const strings = data as { get?: (i: number) => string } & ArrayLike<string>;
+  if (typeof strings.get === 'function') return String(strings.get(index));
+  const value = strings[index];
+  return value === undefined ? '' : String(value);
+}
 
 /** Units accepted on date_center, as nanoseconds per unit. */
 const TIME_UNIT_NS: Record<string, number> = {
@@ -237,13 +289,15 @@ export function dateFromUnits(value: number | bigint, units: string | undefined)
 
 // --- reader ------------------------------------------------------------------
 
-/** Attributes of the arrays the reader consults. */
+/** Arrays the reader consults. */
 interface CubeArrays {
   x: zarr.Array<zarr.DataType, Store>;
   y: zarr.Array<zarr.DataType, Store>;
   v: zarr.Array<zarr.DataType, Store>;
   dateCenter: zarr.Array<zarr.DataType, Store>;
   dateDt: zarr.Array<zarr.DataType, Store>;
+  /** Optional: older cubes may not carry it. */
+  satellite: zarr.Array<zarr.DataType, Store> | null;
 }
 
 async function openCube(store: Store): Promise<CubeArrays> {
@@ -257,7 +311,12 @@ async function openCube(store: Store): Promise<CubeArrays> {
     zarr.open.v3(root.resolve('date_center'), { kind: 'array' }),
     zarr.open.v3(root.resolve('date_dt'), { kind: 'array' }),
   ]);
-  return { x, y, v, dateCenter, dateDt };
+  // The satellite labels are a nice-to-have: a cube without the array still
+  // yields a full time series.
+  const satellite = await zarr
+    .open.v3(root.resolve('satellite_img1'), { kind: 'array' })
+    .catch(() => null);
+  return { x, y, v, dateCenter, dateDt, satellite };
 }
 
 /** Numeric view of a zarrita chunk (bigint -> number, strings rejected). */
@@ -297,10 +356,11 @@ export async function readTimeseries(
       throw new TimeseriesError('outside-grid', `The cube at ${url} has no x/y axes`, url);
     }
 
-    const [vColumn, dateCenter, dateDt] = await Promise.all([
+    const [vColumn, dateCenter, dateDt, satellite] = await Promise.all([
       zarr.get(cube.v, [null, cell.yIndex, cell.xIndex]),
       zarr.get(cube.dateCenter),
       zarr.get(cube.dateDt),
+      cube.satellite ? zarr.get(cube.satellite) : Promise.resolve(null),
     ]);
     const speeds = vColumn.data as ArrayLike<number | bigint>;
     const dates = dateCenter.data as ArrayLike<number | bigint>;
@@ -328,6 +388,8 @@ export async function readTimeseries(
         speed,
         days: Number(deltas[i]),
         timeIndex: i,
+        // satellite_img1 is indexed by time, like v: no extra dimension read.
+        satellite: satellite ? satelliteName(stringAt(satellite.data, i)) : '',
       });
     }
     // One point can appear in several overlapping cubes; dates sort the chart

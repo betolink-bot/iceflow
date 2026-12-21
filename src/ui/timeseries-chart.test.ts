@@ -1,13 +1,23 @@
 /**
  * Unit tests for the SVG time-series chart (jsdom): scale choice, tick
- * generation, and the rendered elements (line path, points, empty state).
+ * generation, satellite colours, and the rendered elements (raw line, monthly
+ * median, band, rolling median, legend, tooltip, empty state).
  */
 
 // @vitest-environment jsdom
 
 import { describe, expect, it } from 'vitest';
-import { chooseSpeedScale, createTimeseriesChart, linearTicks, logTicks } from './timeseries-chart';
+import {
+  chooseSpeedScale,
+  createTimeseriesChart,
+  linearTicks,
+  logTicks,
+  logTicksWithMinor,
+  satelliteColor,
+} from './timeseries-chart';
 import type { SpeedObservation } from '../data/timeseries/reader';
+
+const SATELLITES = ['Landsat 8', 'Sentinel 2', 'Sentinel 1'];
 
 function obs(speeds: number[]): SpeedObservation[] {
   return speeds.map((speed, i) => ({
@@ -15,6 +25,7 @@ function obs(speeds: number[]): SpeedObservation[] {
     speed,
     days: 6,
     timeIndex: i,
+    satellite: SATELLITES[i % SATELLITES.length]!,
   }));
 }
 
@@ -59,16 +70,119 @@ describe('logTicks', () => {
   });
 });
 
+describe('logTicksWithMinor', () => {
+  it('labels decades and 3x, adds unlabelled 2x/5x gridlines', () => {
+    const ticks = logTicksWithMinor(100, 10000);
+    expect(ticks.filter((t) => t.labeled).map((t) => t.value)).toEqual([
+      100, 300, 1000, 3000, 10000,
+    ]);
+    expect(ticks.map((t) => t.value)).toContain(200);
+    expect(ticks.map((t) => t.value)).toContain(5000);
+    expect(ticks.find((t) => t.value === 200)?.labeled).toBe(false);
+  });
+
+  it('keeps only ticks inside the range', () => {
+    for (const t of logTicksWithMinor(120, 900)) {
+      expect(t.value).toBeGreaterThanOrEqual(120);
+      expect(t.value).toBeLessThanOrEqual(900);
+    }
+  });
+
+  it('degenerates for a non-positive or empty range', () => {
+    expect(logTicksWithMinor(0, 10)).toEqual([{ value: 0, labeled: true }]);
+    expect(logTicksWithMinor(5, 5)).toEqual([{ value: 5, labeled: true }]);
+  });
+});
+
+describe('satelliteColor', () => {
+  it('gives each known satellite a distinct colour', () => {
+    const names = ['Sentinel 1', 'Sentinel 2', 'Landsat 5', 'Landsat 7', 'Landsat 8', 'Landsat 9'];
+    const colors = names.map(satelliteColor);
+    expect(new Set(colors).size).toBe(names.length);
+    expect(satelliteColor('Landsat 8')).toBe(satelliteColor('Landsat 8'));
+  });
+
+  it('is stable for unknown codes and falls back to the accent for empty', () => {
+    expect(satelliteColor('code 3')).toBe(satelliteColor('code 3'));
+    expect(satelliteColor('')).toBe('#58C4FF');
+  });
+});
+
 describe('createTimeseriesChart', () => {
-  it('renders an SVG with a line path and the axis frame', () => {
+  it('renders the frame, raw line, monthly median and satellite-coloured points', () => {
     const { element, destroy } = createTimeseriesChart(obs([10, 100, 50, 300]));
     expect(element.tagName.toLowerCase()).toBe('svg');
     expect(element.querySelector('.chart-frame')).toBeTruthy();
-    const path = element.querySelector('.chart-line');
-    expect(path).toBeTruthy();
-    // One move + 3 line commands for 4 observations.
-    expect(path!.getAttribute('d')!.match(/[ML]/g)).toHaveLength(4);
+    // The primary stroke is the monthly median.
+    const line = element.querySelector('.chart-line');
+    expect(line).toBeTruthy();
+    expect(line!.getAttribute('d')!.match(/[ML]/g)).toHaveLength(4);
+    // The raw series is still there, as a separate faint path.
+    expect(element.querySelector('.chart-raw-line')).toBeTruthy();
+    expect(element.querySelectorAll('.chart-point').length).toBe(4);
+    const fills = new Set(
+      [...element.querySelectorAll('.chart-point')].map((p) => p.getAttribute('fill')),
+    );
+    expect(fills.size).toBe(3); // one per satellite
     expect(element.querySelectorAll('.chart-grid').length).toBeGreaterThan(0);
+    destroy();
+  });
+
+  it('draws a labelled minor grid for a log speed range', () => {
+    const { element } = createTimeseriesChart(obs([10, 100, 1000, 3000, 10000]));
+    expect(element.querySelectorAll('.chart-grid-minor').length).toBeGreaterThan(0);
+    const labels = [...element.querySelectorAll('.chart-tick')].map((t) => t.textContent);
+    expect(labels).toContain('100');
+    expect(labels).toContain('300');
+    expect(labels).toContain('1000');
+  });
+
+  it('renders the monthly p25-p75 band when there are enough months', () => {
+    const many: SpeedObservation[] = [];
+    for (let m = 0; m < 6; m++) {
+      for (const speed of [10 + m, 20 + m, 30 + m]) {
+        many.push({
+          date: new Date(Date.UTC(2020, m, 10)),
+          speed,
+          days: 6,
+          timeIndex: many.length,
+          satellite: 'Landsat 8',
+        });
+      }
+    }
+    expect(createTimeseriesChart(many).element.querySelector('.chart-band')).toBeTruthy();
+    expect(
+      createTimeseriesChart(many, { showBand: false }).element.querySelector('.chart-band'),
+    ).toBeNull();
+  });
+
+  it('adds the rolling-median line only when a window is set', () => {
+    const data = obs([100, 1000, 100, 1000, 100]);
+    expect(createTimeseriesChart(data).element.querySelector('.chart-rolling-line')).toBeNull();
+    const { element } = createTimeseriesChart(data, { rollingWindow: 5 });
+    const rolling = element.querySelector('.chart-rolling-line');
+    expect(rolling).toBeTruthy();
+    expect(rolling!.getAttribute('d')!.match(/[ML]/g)).toHaveLength(5);
+  });
+
+  it('builds a legend with one entry per satellite and a speed-scaled marker', () => {
+    const { element } = createTimeseriesChart(obs([10, 100]));
+    const items = [...element.querySelectorAll('.chart-legend-item')];
+    expect(items.map((i) => i.getAttribute('data-satellite'))).toEqual(['Landsat 8', 'Sentinel 2']);
+    const points = [...element.querySelectorAll('.chart-point')];
+    // Faster observation: bigger marker.
+    expect(Number(points[1]!.getAttribute('r'))).toBeGreaterThan(Number(points[0]!.getAttribute('r')));
+  });
+
+  it('shows date, speed and satellite in the hover tooltip', () => {
+    const { element, destroy } = createTimeseriesChart(obs([10, 100, 50, 300]));
+    element.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 100, bubbles: true }));
+    const tooltip = element.querySelector('.chart-tooltip')!;
+    expect(tooltip.getAttribute('visibility')).toBe('visible');
+    expect(tooltip.textContent).toContain('m/yr');
+    expect(tooltip.textContent).toContain('Landsat 8');
+    element.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+    expect(tooltip.getAttribute('visibility')).toBe('hidden');
     destroy();
   });
 
@@ -76,5 +190,6 @@ describe('createTimeseriesChart', () => {
     const { element } = createTimeseriesChart([]);
     expect(element.querySelector('.chart-empty')).toBeTruthy();
     expect(element.querySelector('.chart-line')).toBeNull();
+    expect(element.querySelector('.satellite-legend')).toBeNull();
   });
 });

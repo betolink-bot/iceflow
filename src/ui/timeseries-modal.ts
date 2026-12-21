@@ -134,6 +134,10 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
 
   /** Latest successful read, for the CSV download. */
   let latest: Timeseries | null = null;
+  /** Rolling-median window for the chart (1 = off). */
+  let rollingWindow = 1;
+  /** Live chart host + its teardown (re-created when the window changes). */
+  let chartHost: HTMLElement | null = null;
 
   const setBody = (...children: (Node | string)[]) => {
     chartDestroy?.();
@@ -141,11 +145,14 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
     body.replaceChildren(...children);
   };
 
-  const loading = (text: string) =>
+  const loading = (text: string) => {
+    chartHost = null;
     setBody(el('div', { class: 'timeseries-status loading' }, [text]));
+  };
 
   const showError = (message: string, detail?: string) => {
     latest = null;
+    chartHost = null;
     footer.replaceChildren();
     downloadBtn.disabled = true;
     setBody(
@@ -159,10 +166,36 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
   const showTimeseries = (ts: Timeseries, others: CubeMatch[]) => {
     latest = ts;
     const s = summarize(ts);
-    const chart = createTimeseriesChart(ts.observations);
-    chartDestroy = chart.destroy;
+    chartHost = el('div', { class: 'timeseries-chart-host' });
+    const renderChart = () => {
+      chartDestroy?.();
+      const chart = createTimeseriesChart(ts.observations, { rollingWindow });
+      chartDestroy = chart.destroy;
+      chartHost!.replaceChildren(chart.element);
+    };
+    renderChart();
+
+    // Rolling-median window selector: re-renders just the chart.
+    const windowSelect = el('select', { class: 'timeseries-window', 'aria-label': 'Rolling median window' });
+    for (const [value, label] of [
+      ['1', 'off'],
+      ['5', '5 obs'],
+      ['11', '11 obs'],
+    ] as const) {
+      const option = el('option', { value }, [label]);
+      if (Number(value) === rollingWindow) option.selected = true;
+      windowSelect.append(option);
+    }
+    windowSelect.addEventListener('change', () => {
+      rollingWindow = Number(windowSelect.value);
+      renderChart();
+    });
+
     setBody(
-      chart.element,
+      chartHost,
+      el('div', { class: 'timeseries-chart-options' }, [
+        el('label', {}, ['Rolling median: ', windowSelect]),
+      ]),
       el('dl', { class: 'timeseries-summary' }, [
         el('div', {}, [el('dt', {}, ['Observations']), el('dd', {}, [String(s.count)])]),
         el('div', {}, [el('dt', {}, ['Min']), el('dd', {}, [`${s.min.toFixed(1)} m/yr`])]),
@@ -248,6 +281,7 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
     onMarker?.(null);
     chartDestroy?.();
     chartDestroy = null;
+    chartHost = null;
     latest = null;
     body.replaceChildren();
     footer.replaceChildren();

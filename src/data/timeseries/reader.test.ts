@@ -17,6 +17,8 @@ import {
   nearestIndex,
   normalizeDataType,
   parseTimeUnits,
+  satelliteName,
+  stringAt,
   toNumbers,
 } from './reader';
 
@@ -108,6 +110,36 @@ describe('toNumbers', () => {
     const out = toNumbers([1n, 2n, 3n]);
     expect(out).toBeInstanceOf(Float64Array);
     expect(Array.from(out)).toEqual([1, 2, 3]);
+  });
+});
+
+describe('satelliteName / stringAt', () => {
+  it('maps the cube codes to short satellite names', () => {
+    expect(satelliteName('8')).toBe('Landsat 8');
+    expect(satelliteName('9')).toBe('Landsat 9');
+    expect(satelliteName('5')).toBe('Landsat 5');
+    expect(satelliteName('2A')).toBe('Sentinel 2');
+    expect(satelliteName('1B')).toBe('Sentinel 1');
+  });
+
+  it('trims fixed-length padding and falls back to "code N"', () => {
+    expect(satelliteName('8  ')).toBe('Landsat 8');
+    expect(satelliteName('8\0\0')).toBe('Landsat 8');
+    expect(satelliteName('3')).toBe('code 3');
+    expect(satelliteName('2D')).toBe('code 2D');
+  });
+
+  it('is empty for an empty code (cube without satellite data)', () => {
+    expect(satelliteName('')).toBe('');
+    expect(satelliteName(' \0 ')).toBe('');
+  });
+
+  it('reads string chunks through .get or by index', () => {
+    const v3Chunk = { length: 2, get: (i: number) => (i === 0 ? '2A' : '8') };
+    expect(stringAt(v3Chunk, 0)).toBe('2A');
+    expect(stringAt(v3Chunk, 1)).toBe('8');
+    expect(stringAt(['9', '7'], 1)).toBe('7');
+    expect(stringAt(['9'], 5)).toBe('');
   });
 });
 

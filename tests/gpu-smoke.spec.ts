@@ -528,10 +528,14 @@ test('narrow viewport: panel starts collapsed and the app still renders', async 
  * chart (or at least leaves the loading state with a real message). The cube
  * is read from public S3 through zarrita in the page, so the wait is generous.
  * This is the only end-to-end exercise of the Zarr path in a browser.
+ *
+ * v8 also checks the polished layout: the satellite legend is rendered and
+ * the modal fits a 1280x800 laptop viewport without a page scrollbar.
  */
 test('map click opens the time-series modal with a chart', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
   await page.waitForFunction(() => Boolean(window.iceflowDebug?.primary()), null, {
     timeout: STARTUP_TIMEOUT_MS,
@@ -559,6 +563,25 @@ test('map click opens the time-series modal with a chart', async ({ page }) => {
   await expect(page.locator('.timeseries-chart .chart-line')).toHaveCount(1);
   await expect(page.locator('.timeseries-summary')).toBeVisible();
   await expect(page.locator('.timeseries-download')).toBeEnabled();
+
+  // v8: satellite legend, one entry per platform in the clicked column (the
+  // chart colours its points by satellite_img1 read from the same cube).
+  await expect(page.locator('.timeseries-chart .satellite-legend')).toBeVisible();
+  expect(await page.locator('.chart-legend-item').count()).toBeGreaterThan(0);
+  // v8: the rolling-median control re-renders the chart in place.
+  await expect(page.locator('.chart-rolling-line')).toHaveCount(0);
+  await page.locator('.timeseries-window').selectOption('5');
+  await expect(page.locator('.chart-rolling-line')).toHaveCount(1);
+
+  // v8: the modal fits a 1280x800 viewport and adds no page scrollbar.
+  const modalBox = (await modal.boundingBox())!;
+  expect(modalBox.x).toBeGreaterThanOrEqual(0);
+  expect(modalBox.y).toBeGreaterThanOrEqual(0);
+  expect(modalBox.x + modalBox.width).toBeLessThanOrEqual(1280);
+  expect(modalBox.y + modalBox.height).toBeLessThanOrEqual(800);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight),
+  ).toBe(true);
 
   // Escape closes it and removes the marker.
   await page.keyboard.press('Escape');

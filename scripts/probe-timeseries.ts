@@ -89,6 +89,18 @@ async function main(): Promise<void> {
     console.log(`observations: ${s.count} valid of ${ts.totalTimeSteps} time steps`);
     console.log(`date range: ${s.first?.toISOString().slice(0, 10) ?? '-'} to ${s.last?.toISOString().slice(0, 10) ?? '-'}`);
     console.log(`speed (m/yr): min ${s.min.toFixed(2)}, median ${s.median.toFixed(2)}, max ${s.max.toFixed(2)}`);
+    // Satellite mix of the valid observations (from the 1D satellite_img1 read).
+    const bySatellite = new Map<string, number>();
+    for (const o of ts.observations) {
+      const key = o.satellite || '(none)';
+      bySatellite.set(key, (bySatellite.get(key) ?? 0) + 1);
+    }
+    console.log(
+      `satellites: ${[...bySatellite.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, n]) => `${name} ${n}`)
+        .join(', ')}`,
+    );
     console.log(`fetched: ${stats.requests} requests, ${(stats.bytes / 1024).toFixed(1)} KiB of response bodies`);
   } finally {
     restore();

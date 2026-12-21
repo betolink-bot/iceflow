@@ -36,9 +36,9 @@ function ts(overrides: Partial<Timeseries> = {}): Timeseries {
     units: 'meter/year',
     totalTimeSteps: 3,
     observations: [
-      { date: new Date('2015-01-01T00:00:00Z'), speed: 100, days: 6, timeIndex: 0 },
-      { date: new Date('2016-01-01T00:00:00Z'), speed: 300, days: 12, timeIndex: 1 },
-      { date: new Date('2017-01-01T00:00:00Z'), speed: 200, days: 12, timeIndex: 2 },
+      { date: new Date('2015-01-01T00:00:00Z'), speed: 100, days: 6, timeIndex: 0, satellite: 'Landsat 8' },
+      { date: new Date('2016-01-01T00:00:00Z'), speed: 300, days: 12, timeIndex: 1, satellite: 'Sentinel 2' },
+      { date: new Date('2017-01-01T00:00:00Z'), speed: 200, days: 12, timeIndex: 2, satellite: 'Sentinel 1' },
     ],
     ...overrides,
   };
@@ -145,6 +145,27 @@ describe('createTimeseriesModal', () => {
     await flush();
     expect(modal.element.querySelector('.timeseries-detail')?.textContent).toContain('fast.zarr');
     expect(modal.element.querySelector('.timeseries-detail')?.textContent).not.toContain('slow.zarr');
+    modal.destroy();
+  });
+
+  it('re-renders the chart when the rolling-median window changes', async () => {
+    findCubes.mockReturnValue([{ url: 'https://example.com/cube.zarr/', epsg: 3413, x: 120, y: 240 }]);
+    readTimeseries.mockResolvedValue(ts());
+    const modal = createTimeseriesModal({ root });
+    modal.open({ lon: -49.5, lat: 69.2 });
+    await flush();
+    await flush();
+
+    expect(modal.element.querySelector('.chart-rolling-line')).toBeNull();
+    const select = modal.element.querySelector('.timeseries-window') as HTMLSelectElement;
+    expect(select).toBeTruthy();
+    select.value = '5';
+    select.dispatchEvent(new Event('change'));
+    const rolling = modal.element.querySelector('.chart-rolling-line');
+    expect(rolling).toBeTruthy();
+    expect(rolling!.getAttribute('d')!.match(/[ML]/g)).toHaveLength(3);
+    // The primary stroke is unchanged by the toggle.
+    expect(modal.element.querySelector('.chart-line')).toBeTruthy();
     modal.destroy();
   });
 

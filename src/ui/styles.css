@@ -296,10 +296,10 @@ body {
   position: absolute;
   right: 12px;
   bottom: 12px;
-  width: min(620px, calc(100vw - 24px));
+  width: min(900px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
   overflow: auto;
-  padding: 12px 14px;
+  padding: 12px 16px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
   border-radius: 10px;
@@ -334,15 +334,15 @@ body {
 
 .timeseries-close {
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   background: transparent;
   color: var(--accent);
   border: 1px solid var(--panel-border);
-  border-radius: 5px;
+  border-radius: 6px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 18px;
   line-height: 1;
 }
 
@@ -447,6 +447,10 @@ body {
   stroke-width: 1;
 }
 
+.chart-grid-minor {
+  stroke: rgba(120, 180, 255, 0.06);
+}
+
 .chart-tick-mark {
   stroke: var(--muted);
 }
@@ -462,12 +466,64 @@ body {
   font-size: 10px;
 }
 
+/* Primary stroke: the monthly median. */
 .chart-line {
   fill: none;
   stroke: var(--accent);
-  stroke-width: 1.4;
+  stroke-width: 2;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+
+/* Raw observations: faint polyline under the aggregate. */
+.chart-raw-line {
+  fill: none;
+  stroke: rgba(215, 230, 245, 0.22);
+  stroke-width: 0.6;
+  stroke-linejoin: round;
+}
+
+.chart-band {
+  fill: rgba(88, 196, 255, 0.12);
+  stroke: none;
+}
+
+.chart-rolling-line {
+  fill: none;
+  stroke: #f5c542;
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+  stroke-linejoin: round;
+  opacity: 0.9;
+}
+
+.chart-point {
+  stroke: none;
+}
+
+.chart-legend-swatch {
+  stroke: rgba(0, 0, 0, 0.4);
+  stroke-width: 0.5;
+}
+
+.chart-legend-label {
+  fill: var(--muted);
+  font-size: 9px;
+}
+
+.timeseries-chart-options {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.timeseries-window {
+  background: #12304a;
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  font-size: 11px;
+  padding: 1px 4px;
 }
 
 .chart-empty {

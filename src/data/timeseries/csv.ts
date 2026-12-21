@@ -38,10 +38,10 @@ export function timeseriesToCsv(
   lines.push(`# cell_x,${ts.cell.x},cell_y,${ts.cell.y}`);
   lines.push(`# x_index,${ts.cell.xIndex},y_index,${ts.cell.yIndex}`);
   lines.push(`# speed_units,${csvField(ts.units)}`);
-  lines.push('date_utc,speed_m_per_yr,date_dt_days,time_index');
+  lines.push('date_utc,speed_m_per_yr,date_dt_days,time_index,satellite');
   for (const o of ts.observations) {
     lines.push(
-      [isoDate(o.date), o.speed, o.days, o.timeIndex].map((v) => csvField(v)).join(','),
+      [isoDate(o.date), o.speed, o.days, o.timeIndex, o.satellite].map((v) => csvField(v)).join(','),
     );
   }
   // Trailing newline: POSIX text files end with one.

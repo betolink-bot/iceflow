@@ -14,8 +14,8 @@ const TS: Timeseries = {
   units: 'meter/year',
   totalTimeSteps: 3,
   observations: [
-    { date: new Date('2020-01-02T03:04:05Z'), speed: 123.5, days: 12, timeIndex: 2 },
-    { date: new Date('2021-02-03T04:05:06Z'), speed: 456.25, days: 6, timeIndex: 0 },
+    { date: new Date('2020-01-02T03:04:05Z'), speed: 123.5, days: 12, timeIndex: 2, satellite: 'Landsat 8' },
+    { date: new Date('2021-02-03T04:05:06Z'), speed: 456.25, days: 6, timeIndex: 0, satellite: 'Sentinel 2' },
   ],
 };
 
@@ -59,11 +59,11 @@ describe('timeseriesToCsv', () => {
   });
 
   it('has a header and one row per observation, oldest first', () => {
-    expect(lines).toContain('date_utc,speed_m_per_yr,date_dt_days,time_index');
+    expect(lines).toContain('date_utc,speed_m_per_yr,date_dt_days,time_index,satellite');
     const rows = lines.filter((l) => l && !l.startsWith('#') && !l.startsWith('date_utc'));
     expect(rows).toEqual([
-      '2020-01-02T03:04:05Z,123.5,12,2',
-      '2021-02-03T04:05:06Z,456.25,6,0',
+      '2020-01-02T03:04:05Z,123.5,12,2,Landsat 8',
+      '2021-02-03T04:05:06Z,456.25,6,0,Sentinel 2',
     ]);
   });
 
