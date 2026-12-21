@@ -20,10 +20,12 @@ describe('meridianFeatures', () => {
     expect(lons).toEqual([-180, -150, -120, -90, -60, -30, 0, 30, 60, 90, 120, 150]);
   });
 
-  it('covers pole to pole but not the exact poles', () => {
+  it('runs pole to pole, including the exact poles', () => {
+    // A meridian that stops short of a pole leaves a visible gap at the
+    // projection centre (the "band" artifact in a polar view).
     const lats = meridianFeatures()[0]!.geometry.coordinates.map(([, lat]) => lat!);
-    expect(Math.min(...lats)).toBe(-85);
-    expect(Math.max(...lats)).toBe(85);
+    expect(Math.min(...lats)).toBe(-90);
+    expect(Math.max(...lats)).toBe(90);
   });
 
   it('never emits a parallel (every line has more than one latitude)', () => {
