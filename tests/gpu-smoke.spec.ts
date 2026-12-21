@@ -483,9 +483,11 @@ test('drag: field keeps moving without trail smear', async ({ page }) => {
     )
     .toBeGreaterThan(0);
   const settled = await countLitTrailTexels(page);
-  await page.waitForTimeout(500);
-  const accumulated = await countLitTrailTexels(page);
-  expect(accumulated).toBeGreaterThan(settled);
+  // Wait for accumulation instead of a fixed sleep: under SwiftShader on a
+  // busy CI runner 500 ms is not reliably enough for the trail to grow.
+  await expect
+    .poll(() => countLitTrailTexels(page), { timeout: 15_000, intervals: [250, 500, 1000] })
+    .toBeGreaterThan(settled);
 
   // --- Particles stay where they were (no respawn on moveend) -------------
   // The state texture is not re-spawned on moveend; positions remain valid.
