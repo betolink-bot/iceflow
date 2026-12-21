@@ -4,10 +4,11 @@
  * What it draws, back to front:
  *   - a light frame, log/linear speed gridlines and labelled ticks,
  *   - the monthly p25-p75 band (optional, cheap),
- *   - the raw observations as a faint polyline plus satellite-coloured
- *     markers whose radius/opacity grow with speed,
- *   - the monthly median as the primary stroke (`.chart-line`),
- *   - an optional centred rolling-median line,
+ *   - the raw observations as satellite-coloured markers whose
+ *     radius/opacity grow with speed (points only, no connecting line, to
+ *     match the mappin aesthetic),
+ *   - the monthly median as denser `.chart-line` points,
+ *   - an optional centred rolling-median set of points,
  *   - a satellite colour legend (SVG, wraps into rows at the top),
  *   - a hover tooltip: date + speed + satellite of the nearest observation.
  *
@@ -371,14 +372,10 @@ export function createTimeseriesChart(
   }
 
   // --- raw series ------------------------------------------------------------
-  // Full polyline at low opacity: the seasonal spikes stay visible.
-  const rawPath = observations
-    .map((o, i) => `${i === 0 ? 'M' : 'L'}${sx(o.date.getTime())},${sy(o.speed)}`)
-    .join(' ');
-  element.append(svg('path', { d: rawPath, class: 'chart-raw-line' }));
-
-  // Markers, coloured by satellite, sized/opacity by speed. Sampled above
-  // MAX_MARKERS so an 11k-observation series stays a light DOM.
+  // Points only, no connecting line: this matches the mappin aesthetic, where
+  // each observation is an independent dot. Markers are coloured by satellite
+  // and sized/opacified by speed, sampled above MAX_MARKERS so an 11k series
+  // stays a light DOM.
   const step = Math.max(1, Math.ceil(observations.length / MAX_MARKERS));
   const markers = svg('g', { class: 'chart-points' });
   for (let i = 0; i < observations.length; i += step) {
@@ -399,19 +396,36 @@ export function createTimeseriesChart(
   element.append(markers);
 
   // --- rolling median --------------------------------------------------------
+  // Drawn as points as well (never a line) so the chart keeps the mappin look.
   if (rollingWindow > 1) {
     const rolling = rollingMedian(speeds, rollingWindow);
-    const rollingPath = observations
-      .map((o, i) => `${i === 0 ? 'M' : 'L'}${sx(o.date.getTime())},${sy(rolling[i]!)}`)
-      .join(' ');
-    element.append(svg('path', { d: rollingPath, class: 'chart-rolling-line' }));
+    const rollingPoints = svg('g', { class: 'chart-rolling-points' });
+    for (let i = 0; i < observations.length; i += Math.max(1, Math.ceil(observations.length / 240))) {
+      rollingPoints.append(
+        svg('circle', {
+          cx: sx(observations[i]!.date.getTime()),
+          cy: sy(rolling[i]!),
+          r: 2.6,
+          class: 'chart-rolling-point',
+        }),
+      );
+    }
+    element.append(rollingPoints);
   }
 
-  // --- monthly median (primary stroke) ---------------------------------------
-  const monthlyPath = monthly
-    .map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.date.getTime())},${sy(p.value)}`)
-    .join(' ');
-  element.append(svg('path', { d: monthlyPath, class: 'chart-line' }));
+  // --- monthly median --------------------------------------------------------
+  const monthlyPoints = svg('g', { class: 'chart-monthly-points' });
+  for (const p of monthly) {
+    monthlyPoints.append(
+      svg('circle', {
+        cx: sx(p.date.getTime()),
+        cy: sy(p.value),
+        r: 2.2,
+        class: 'chart-line chart-monthly-point',
+      }),
+    );
+  }
+  element.append(monthlyPoints);
 
   // --- x ticks ---------------------------------------------------------------
   const xCount = Math.min(6, Math.max(2, Math.floor(plotW / 110)));

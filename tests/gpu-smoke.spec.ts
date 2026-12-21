@@ -560,7 +560,7 @@ test('map click opens the time-series modal with a chart', async ({ page }) => {
       intervals: [500, 1000, 2000],
     })
     .toBe('chart');
-  await expect(page.locator('.timeseries-chart .chart-line')).toHaveCount(1);
+  await expect(page.locator('.timeseries-chart .chart-monthly-point').first()).toBeVisible();
   await expect(page.locator('.timeseries-summary')).toBeVisible();
   await expect(page.locator('.timeseries-download')).toBeEnabled();
 
@@ -569,9 +569,9 @@ test('map click opens the time-series modal with a chart', async ({ page }) => {
   await expect(page.locator('.timeseries-chart .satellite-legend')).toBeVisible();
   expect(await page.locator('.chart-legend-item').count()).toBeGreaterThan(0);
   // v8: the rolling-median control re-renders the chart in place.
-  await expect(page.locator('.chart-rolling-line')).toHaveCount(0);
+  await expect(page.locator('.chart-rolling-points')).toHaveCount(0);
   await page.locator('.timeseries-window').selectOption('5');
-  await expect(page.locator('.chart-rolling-line')).toHaveCount(1);
+  await expect(page.locator('.chart-rolling-points')).toHaveCount(1);
 
   // v8: the modal fits a 1280x800 viewport and adds no page scrollbar.
   const modalBox = (await modal.boundingBox())!;

@@ -109,7 +109,7 @@ describe('createTimeseriesModal', () => {
     await flush();
 
     expect(modal.element.querySelector('.timeseries-chart')).toBeTruthy();
-    expect(modal.element.querySelector('.chart-line')).toBeTruthy();
+    expect(modal.element.querySelector('.chart-monthly-point')).toBeTruthy();
     expect(modal.element.querySelector('.timeseries-summary')?.textContent).toContain('300.0 m/yr');
     expect(modal.element.querySelector('.timeseries-detail')?.textContent).toContain(
       'https://example.com/cube.zarr/',
@@ -156,16 +156,16 @@ describe('createTimeseriesModal', () => {
     await flush();
     await flush();
 
-    expect(modal.element.querySelector('.chart-rolling-line')).toBeNull();
+    expect(modal.element.querySelector('.chart-rolling-points')).toBeNull();
     const select = modal.element.querySelector('.timeseries-window') as HTMLSelectElement;
     expect(select).toBeTruthy();
     select.value = '5';
     select.dispatchEvent(new Event('change'));
-    const rolling = modal.element.querySelector('.chart-rolling-line');
+    const rolling = modal.element.querySelector('.chart-rolling-points');
     expect(rolling).toBeTruthy();
-    expect(rolling!.getAttribute('d')!.match(/[ML]/g)).toHaveLength(3);
-    // The primary stroke is unchanged by the toggle.
-    expect(modal.element.querySelector('.chart-line')).toBeTruthy();
+    expect(rolling!.querySelectorAll('circle.chart-rolling-point').length).toBeGreaterThan(0);
+    // The monthly median points are unchanged by the toggle.
+    expect(modal.element.querySelector('.chart-monthly-point')).toBeTruthy();
     modal.destroy();
   });
 

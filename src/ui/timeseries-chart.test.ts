@@ -109,16 +109,15 @@ describe('satelliteColor', () => {
 });
 
 describe('createTimeseriesChart', () => {
-  it('renders the frame, raw line, monthly median and satellite-coloured points', () => {
+  it('renders the frame, monthly median points and satellite-coloured points', () => {
     const { element, destroy } = createTimeseriesChart(obs([10, 100, 50, 300]));
     expect(element.tagName.toLowerCase()).toBe('svg');
     expect(element.querySelector('.chart-frame')).toBeTruthy();
-    // The primary stroke is the monthly median.
-    const line = element.querySelector('.chart-line');
-    expect(line).toBeTruthy();
-    expect(line!.getAttribute('d')!.match(/[ML]/g)).toHaveLength(4);
-    // The raw series is still there, as a separate faint path.
-    expect(element.querySelector('.chart-raw-line')).toBeTruthy();
+    // The monthly median is drawn as points, never a connecting line.
+    expect(element.querySelector('.chart-monthly-point')).toBeTruthy();
+    expect(element.querySelectorAll('path.chart-line')).toHaveLength(0);
+    expect(element.querySelectorAll('path.chart-raw-line')).toHaveLength(0);
+    expect(element.querySelectorAll('path.chart-rolling-line')).toHaveLength(0);
     expect(element.querySelectorAll('.chart-point').length).toBe(4);
     const fills = new Set(
       [...element.querySelectorAll('.chart-point')].map((p) => p.getAttribute('fill')),
@@ -156,13 +155,14 @@ describe('createTimeseriesChart', () => {
     ).toBeNull();
   });
 
-  it('adds the rolling-median line only when a window is set', () => {
+  it('adds rolling-median points only when a window is set', () => {
     const data = obs([100, 1000, 100, 1000, 100]);
-    expect(createTimeseriesChart(data).element.querySelector('.chart-rolling-line')).toBeNull();
+    expect(createTimeseriesChart(data).element.querySelector('.chart-rolling-points')).toBeNull();
     const { element } = createTimeseriesChart(data, { rollingWindow: 5 });
-    const rolling = element.querySelector('.chart-rolling-line');
+    const rolling = element.querySelector('.chart-rolling-points');
     expect(rolling).toBeTruthy();
-    expect(rolling!.getAttribute('d')!.match(/[ML]/g)).toHaveLength(5);
+    expect(rolling!.querySelectorAll('circle.chart-rolling-point').length).toBeGreaterThan(0);
+    expect(element.querySelectorAll('path.chart-rolling-line')).toHaveLength(0);
   });
 
   it('builds a legend with one entry per satellite and a speed-scaled marker', () => {
@@ -189,7 +189,7 @@ describe('createTimeseriesChart', () => {
   it('renders the empty state for no observations', () => {
     const { element } = createTimeseriesChart([]);
     expect(element.querySelector('.chart-empty')).toBeTruthy();
-    expect(element.querySelector('.chart-line')).toBeNull();
+    expect(element.querySelector('.chart-monthly-point')).toBeNull();
     expect(element.querySelector('.satellite-legend')).toBeNull();
   });
 });
