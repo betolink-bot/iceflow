@@ -25,6 +25,8 @@ import type { VectorField } from './data/vector-field';
 import type { BBox, GridGeometry } from './data/projection';
 import { createCrs } from './data/crs';
 import type { Crs } from './data/crs';
+import { buildLandMask, landMaskFootprint, loadLandMask } from './map/land-mask';
+import type { LandMask } from './map/land-mask';
 import {
   buildJacobian,
   clipAffine,
@@ -413,8 +415,39 @@ export async function startApp(): Promise<void> {
     gl.deleteTexture(r.coarseTexture);
   };
 
+  /**
+   * Land mask for the Antarctic mosaic (EPSG:3031), built from the committed
+   * `land-mask.geojson`.
+   *
+   * The velocity mosaics carry valid data over open ocean (sea ice and
+   * iceberg drift); around Antarctica that drift circles the pole and reads as
+   * concentric arcs. Clipping the field to land plus ice shelves removes the
+   * artifact while keeping the ice velocity. Other regions (e.g. Greenland
+   * EPSG:3413) are already glacier-covered and stay untouched. Cached per CRS;
+   * a failed load leaves the field unclipped rather than breaking the app.
+   */
+  const landMaskCache = new Map<number, LandMask | null>();
+  const landMaskFor = async (epsg: number): Promise<LandMask | null> => {
+    if (epsg !== 3031) return null;
+    const cached = landMaskCache.get(epsg);
+    if (cached !== undefined) return cached;
+    try {
+      const collection = await loadLandMask(import.meta.env.BASE_URL);
+      const mask = buildLandMask(collection, createCrs(epsg));
+      landMaskCache.set(epsg, mask);
+      return mask;
+    } catch {
+      landMaskCache.set(epsg, null);
+      return null;
+    }
+  };
+
   /** Build a LoadedRegion from a raster outcome; null when the window is empty. */
-  const makeRegion = (region: RegionDescriptor, d: DatasetDescriptor, res: RasterOutcome): LoadedRegion | null => {
+  const makeRegion = async (
+    region: RegionDescriptor,
+    d: DatasetDescriptor,
+    res: RasterOutcome,
+  ): Promise<LoadedRegion | null> => {
     if (res.width === 0 || res.height === 0) return null;
     if (res.epsg === null) {
       controls.setStatus({ error: `Region ${region.id} declares no CRS in its COG headers` });
@@ -432,7 +465,11 @@ export async function startApp(): Promise<void> {
     };
     let built = fieldCache.get(cacheReq);
     if (!built) {
-      built = fieldFromComponents(res.raw, res.width, res.height, { speedFloor: settings.speedFloor });
+      const landMask = await landMaskFor(res.epsg);
+      built = fieldFromComponents(res.raw, res.width, res.height, {
+        speedFloor: settings.speedFloor,
+        footprint: landMask ? landMaskFootprint(landMask) : undefined,
+      });
       fieldCache.set(cacheReq, built);
     }
     const crs = createCrs(res.epsg);
@@ -543,7 +580,7 @@ export async function startApp(): Promise<void> {
         if (!bbox) continue;
         const res = await requestField(d, bbox, settings.fieldResolution, id);
         if (id !== requestId || !res) continue;
-        const r = makeRegion(region, d, res);
+        const r = await makeRegion(region, d, res);
         if (!r) continue;
         next.push(r);
         // Publish as soon as the first region is ready: waiting for every

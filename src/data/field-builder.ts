@@ -17,6 +17,16 @@ export interface FieldBuildOptions {
    * holds for the field the shaders actually sample.
    */
   speedFloor?: number;
+  /**
+   * Keep test in field CRS metres: return true to keep a cell. Cells outside
+   * are masked out.
+   *
+   * The ITS_LIVE mosaics carry valid velocities over open ocean (sea ice and
+   * iceberg drift); around Antarctica that drift circles the pole and reads as
+   * concentric arcs. The app passes a land-plus-ice-shelf mask here so only
+   * ice velocity is shown.
+   */
+  footprint?: (x: number, y: number) => boolean;
 }
 
 /**
@@ -40,7 +50,39 @@ export function fieldFromComponents(
     base.width === targetW && base.height === targetH
       ? base
       : resampleVectorField(base, targetW, targetH);
-  return applySpeedFloor(field, opts.speedFloor ?? 0);
+  const clipped = opts.footprint ? maskOutside(field, opts.footprint) : field;
+  return applySpeedFloor(clipped, opts.speedFloor ?? 0);
+}
+
+/**
+ * Mask out cells whose centre fails the keep test. Cell centres are computed
+ * in CRS metres with the same convention as `VectorField.bbox` (x grows east,
+ * y grows north, row 0 is north).
+ */
+function maskOutside(field: VectorField, keep: (x: number, y: number) => boolean): VectorField {
+  const { width, height, bbox } = field;
+  const spanX = bbox.maxX - bbox.minX;
+  const spanY = bbox.maxY - bbox.minY;
+  const mask = new Uint8Array(field.mask);
+  const vx = new Float32Array(field.vx);
+  const vy = new Float32Array(field.vy);
+  const magnitude = new Float32Array(field.magnitude);
+  let validCount = 0;
+  for (let row = 0; row < height; row++) {
+    const y = bbox.maxY - (spanY * (row + 0.5)) / height;
+    for (let col = 0; col < width; col++) {
+      const i = row * width + col;
+      const x = bbox.minX + (spanX * (col + 0.5)) / width;
+      if (mask[i] && !keep(x, y)) {
+        mask[i] = 0;
+        vx[i] = 0;
+        vy[i] = 0;
+        magnitude[i] = 0;
+      }
+      if (mask[i]) validCount++;
+    }
+  }
+  return { ...field, mask, vx, vy, magnitude, validCount };
 }
 
 /**
