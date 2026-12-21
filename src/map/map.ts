@@ -448,7 +448,9 @@ async function addGlobeContext(
       id: 'land-fill',
       type: 'fill',
       source: 'land',
-      paint: { 'fill-color': '#16242f', 'fill-opacity': 0.9 },
+      // Low opacity: this fill only tints the land. It must not hide the GIBS
+      // Blue Marble imagery underneath when that base layer is enabled.
+      paint: { 'fill-color': '#16242f', 'fill-opacity': 0.25 },
     });
     map.addLayer({
       id: 'land-outline',
