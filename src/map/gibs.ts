@@ -51,7 +51,12 @@ export function gibsRasterSource(): GIBS_RasterSource {
   };
 }
 
-/** Raster paint: the land outline must stay readable on top, so keep it dim. */
+/**
+ * Raster paint: the land outline must stay readable on top, and the additive
+ * particle trails need some contrast under them (a fully bright Blue Marble
+ * washes the thin trails out), so keep the imagery slightly dimmed.
+ */
 export const GIBS_RASTER_PAINT = {
   'raster-opacity': 0.85,
+  'raster-brightness-max': 0.75,
 } as const;

@@ -746,7 +746,7 @@ export async function startApp(): Promise<void> {
       // Retention per second: frame-rate independent trail decay. 0 while the
       // map moves, so each moving frame shows only the current positions.
       fade: trailFade,
-      brightness: brightBase ? 3 : 1,
+      brightness: brightBase ? 5 : 1,
       // GLOBE path when available; the affine uniforms above stay as the
       // documented fallback for transforms without projection data.
       globe: proj
