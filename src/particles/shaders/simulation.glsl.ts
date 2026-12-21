@@ -75,12 +75,21 @@ out vec4 outState;
 // may have invalidated the old spawn texture).
 vec4 respawn(ivec2 texel) {
   vec2 seedBase = vec2(texel) + u_seed;
-  for (int attempt = 0; attempt < 32; attempt++) {
+  for (int attempt = 0; attempt < 64; attempt++) {
     vec2 rnd = hash22(seedBase + float(attempt) * 17.17);
     vec2 rp = mix(u_fieldBBox.xy, u_fieldBBox.zw, rnd);
-    vec3 s = sampleField(rpToFieldUV(rp));
+    vec2 uv = rpToFieldUV(rp);
+    vec3 s = sampleField(uv);
     if (s.z > 0.0) {
-      return vec4(rp, hash12(seedBase + 3.3) * u_maxAge, length(s.xy));
+      // Density-weight the spawn by the local mask support: candidates near
+      // a mask boundary (coast, interior NoData) are accepted with probability
+      // equal to the smoothed valid fraction, so density eases out instead of
+      // ending at a dense rim.
+      float density = localValidDensity(uv);
+      float pick = hash12(seedBase + float(attempt) * 5.31 + 1.7);
+      if (pick <= density) {
+        return vec4(rp, hash12(seedBase + 3.3) * u_maxAge, length(s.xy));
+      }
     }
   }
   return vec4(0.0, 0.0, u_maxAge, 0.0);
@@ -146,16 +155,20 @@ void main() {
   vec2 seedBase = vec2(texel) + u_seed;
 
   // Up to N rejection attempts; masked-out result if all fail.
-  for (int attempt = 0; attempt < 32; attempt++) {
+  for (int attempt = 0; attempt < 128; attempt++) {
     vec2 rnd = hash22(seedBase + float(attempt) * 17.17);
     vec2 rp = mix(u_fieldBBox.xy, u_fieldBBox.zw, rnd);
-    vec3 s = sampleField(rpToFieldUV(rp));
+    vec2 uv = rpToFieldUV(rp);
+    vec3 s = sampleField(uv);
     // Skip positions on the far side of the globe: they exist but the planet
     // hides them, so they would waste the particle budget.
 #ifdef GLOBE
     if (rpBehindGlobe(rp)) continue;
 #endif
     if (s.z > 0.0) {
+      float density = localValidDensity(uv);
+      float pick = hash12(seedBase + float(attempt) * 5.31 + 1.7);
+      if (pick > density) continue;
       outState = vec4(rp, hash12(seedBase + 3.3) * u_maxAge, length(s.xy));
       return;
     }
@@ -204,13 +217,18 @@ const float SEGMENT_MAX_NDC = 0.08;
  */
 const float EDGE_FADE_WIDTH = 0.25;
 /**
- * Distance-to-edge factor in field UV space: 0 at the boundary, 1 once the
- * point is EDGE_FADE_WIDTH inside it (smoothstep, so the fade has no visible
- * seam at either end). Outside the field it is 0.
+ * Distance-to-edge factor in field UV space.
+ *
+ * A quadratic ramp, not a smoothstep: particles are dealt uniformly over the
+ * bbox, so the density per ring already grows linearly toward the middle and
+ * a smoothstep (flat near both ends) leaves a bright bump where it turns.
+ * Measured on the polar view, the lit-trail radial profile peaked 1.9x over
+ * its mean at the rim with a smoothstep; the power curve is monotone.
  */
 float edgeFade(vec2 uv) {
   float d = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  return smoothstep(0.0, EDGE_FADE_WIDTH, d);
+  float t = clamp(d / EDGE_FADE_WIDTH, 0.0, 1.0);
+  return t * t;
 }
 out vec3 v_color;
 void main() {

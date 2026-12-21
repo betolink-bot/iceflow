@@ -1,7 +1,7 @@
 /**
  * Edge-fade tests: the field-edge factor is 1 in the middle of the field, 0 at
  * (and outside) the boundary, and ramps monotonically in between. The shader
- * test pins that the GLSL uses the same width and smoothstep shape.
+ * test pins that the GLSL uses the same width and quadratic ramp shape.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -42,8 +42,8 @@ describe('edgeFadeFactor', () => {
       expect(f).toBeLessThanOrEqual(1);
       previous = f;
     }
-    // Half-way through the ramp: smoothstep(0.5) = 0.5.
-    expect(edgeFadeFactor(EDGE_FADE_WIDTH / 2, 0.5)).toBeCloseTo(0.5, 10);
+    // Half-way through the ramp: t^2 at t = 0.5 is 0.25.
+    expect(edgeFadeFactor(EDGE_FADE_WIDTH / 2, 0.5)).toBeCloseTo(0.25, 10);
   });
 
   it('is symmetric on opposite edges', () => {
@@ -54,7 +54,7 @@ describe('edgeFadeFactor', () => {
   });
 
   it('honours a custom width', () => {
-    expect(edgeFadeFactor(0.05, 0.5, 0.1)).toBeCloseTo(0.5, 10);
+    expect(edgeFadeFactor(0.05, 0.5, 0.1)).toBeCloseTo(0.25, 10);
     expect(edgeFadeFactor(0.05, 0.5, 0.05)).toBe(1);
   });
 });

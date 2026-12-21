@@ -88,6 +88,19 @@ describe('shader sources', () => {
     expect(thresholds).toEqual(RAMP_STOPS.slice(1, -1).map((s) => s.t));
   });
 
+  it('density-weights spawn and respawn by the local valid-mask support', () => {
+    const common = code(GLSL_COMMON);
+    expect(common).toMatch(/float localValidDensity\(vec2 uv\)/);
+    expect(common).toMatch(/texture\(u_vxvy, tc\)\.b/);
+    const spawn = code(SPAWN_FRAG);
+    const sim = code(SIM_FRAG);
+    expect(spawn).toMatch(/float density = localValidDensity\(uv\);/);
+    expect(spawn).toMatch(/float pick = hash12\(/);
+    expect(spawn).toMatch(/if \(pick > density\) continue;/);
+    expect(sim).toMatch(/float density = localValidDensity\(uv\);/);
+    expect(sim).toMatch(/if \(pick <= density\)/);
+  });
+
   it('uses the floor/cap uniforms so the shader matches speedToT in src/color-ramp.ts', () => {
     const c = code(GLSL_COMMON);
     // The range is no longer hardcoded: both ends come from uniforms.
@@ -100,7 +113,7 @@ describe('shader sources', () => {
 });
 
 describe('line-segment draw pass', () => {
-  it('fades particle brightness at the field edge with a smoothstep', () => {
+  it('fades particle brightness at the field edge with a monotone ramp', () => {
     const c = code(DRAW_VERT);
     // Same width as src/particles/edge-fade.ts (EDGE_FADE_WIDTH), and the
     // factor is applied to the segment color in field UV space. 0.25 rather
@@ -108,7 +121,8 @@ describe('line-segment draw pass', () => {
     // a bright round rim around the pole.
     expect(c).toMatch(/const float EDGE_FADE_WIDTH = 0\.25;/);
     expect(c).toMatch(/float d = min\(min\(uv\.x, 1\.0 - uv\.x\), min\(uv\.y, 1\.0 - uv\.y\)\);/);
-    expect(c).toMatch(/return smoothstep\(0\.0, EDGE_FADE_WIDTH, d\);/);
+    expect(c).toMatch(/float t = clamp\(d \/ EDGE_FADE_WIDTH, 0\.0, 1\.0\);/);
+    expect(c).toMatch(/return t \* t;/);
     expect(c).toMatch(/v_color \*= edgeFade\(rpToFieldUV\(/);
   });
 

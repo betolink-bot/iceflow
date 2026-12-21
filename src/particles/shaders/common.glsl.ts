@@ -84,6 +84,22 @@ vec3 sampleField(vec2 uv) {
   return vec3(acc.rg / wsum, 1.0);
 }
 
+// Fraction of valid texels in a 5x5 grid spanning +-10% of the field around
+// uv (~+-350 km at the 512 px Antarctic field). Spawn/respawn weight the
+// acceptance probability by this so particle density tapers broadly across
+// mask boundaries and NoData holes instead of ending at a hard rim.
+float localValidDensity(vec2 uv) {
+  float sum = 0.0;
+  for (int dy = -2; dy <= 2; dy++) {
+    for (int dx = -2; dx <= 2; dx++) {
+      vec2 tc = uv + vec2(float(dx), float(dy)) * 0.05;
+      if (tc.x < 0.0 || tc.x > 1.0 || tc.y < 0.0 || tc.y > 1.0) continue;
+      sum += texture(u_vxvy, tc).b;
+    }
+  }
+  return sum / 25.0;
+}
+
 // Log-scaled speed -> t in [0,1] over [floor, cap], matching src/color-ramp.ts.
 float speedToT(float speed) {
   float lo = log(max(u_speedFloor, 1.0));
