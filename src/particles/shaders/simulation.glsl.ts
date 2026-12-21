@@ -250,7 +250,13 @@ out vec4 outColor;
 // Measured: at 0.25 a 2 px dot saturates a texel after ~4 overlapping particles
 // (a fraction of a second at 25k particles), so the field reads white.
 const float PARTICLE_BRIGHTNESS = 0.06;
-void main() { outColor = vec4(v_color * PARTICLE_BRIGHTNESS, PARTICLE_BRIGHTNESS); }
+// Raised over bright base imagery (GIBS Blue Marble: white ice, pale ocean),
+// where a 0.06 additive trail is nearly invisible.
+uniform float u_brightness;
+void main() {
+  float b = PARTICLE_BRIGHTNESS * u_brightness;
+  outColor = vec4(v_color * b, b);
+}
 `;
 
 /** Pass-through vertex shader for fullscreen quad passes. */

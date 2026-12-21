@@ -71,7 +71,7 @@ export class TrailRenderer {
     const drawNames = [
       'u_state', 'u_prevState', 'u_stateSize',
       'u_vxvy', 'u_fieldBBox', 'u_mapA', 'u_mapB', 'u_fieldSize',
-      'u_speedFloor', 'u_speedCap',
+      'u_speedFloor', 'u_speedCap', 'u_brightness',
     ];
     if (opts.globe) {
       drawNames.push(
@@ -148,6 +148,11 @@ export class TrailRenderer {
     speed: { floor: number; cap: number };
     fade: number;
     /**
+     * Multiplier on the per-particle brightness (default 1). Raise it over a
+     * bright base imagery so the additive trails stay visible.
+     */
+    brightness?: number;
+    /**
      * GLOBE path uniforms (matrix, horizon plane, mercator LUT). Required when
      * the renderer was created with `globe: true`; ignored otherwise.
      */
@@ -192,6 +197,7 @@ export class TrailRenderer {
     gl.uniform2f(this.drawUniforms.u_fieldSize!, args.field.width, args.field.height);
     gl.uniform1f(this.drawUniforms.u_speedFloor!, args.speed.floor);
     gl.uniform1f(this.drawUniforms.u_speedCap!, args.speed.cap);
+    gl.uniform1f(this.drawUniforms.u_brightness!, args.brightness ?? 1);
     if (args.globe) {
       const g = args.globe;
       gl.activeTexture(gl.TEXTURE3);

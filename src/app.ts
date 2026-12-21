@@ -16,7 +16,8 @@
 
 import { ITSLIVE_GREENLAND, REGIONS, datasetFor } from './data/itslive/catalog';
 import type { DatasetDescriptor, RegionDescriptor } from './data/itslive/catalog';
-import { MERCATOR_MAX_LAT, gridLonLatBBox, selectRegions, viewportCovered } from './data/itslive/regions';
+import { gridLonLatBBox, selectRegions, viewportCovered } from './data/itslive/regions';
+import { GIBS_LAYER_ID } from './map/gibs';
 import type { LonLatBBox, RegionExtent } from './data/itslive/regions';
 import { FieldCache } from './data/field-cache';
 import { fieldFromComponents, fieldToTextureData } from './data/field-builder';
@@ -384,7 +385,11 @@ export async function startApp(): Promise<void> {
       for (let i = 0; i < width; i++) {
         const x = minX + (maxX - minX) * ((i + 0.5) / width);
         const { lon, lat } = crs.inverse(x, y);
-        const latC = Math.max(-MERCATOR_MAX_LAT, Math.min(MERCATOR_MAX_LAT, lat));
+        // No latitude clamp: MapLibre's globe inverse (projectToSphere in the
+        // shader) is exact at the poles, while clamping to +-85.05 would fold
+        // every polar point onto one ring latitude and turn real radial flow
+        // into fake circulation around the pole.
+        const latC = Math.max(-89.999, Math.min(89.999, lat));
         const mx = (lon + 180) / 360;
         const my = 0.5 - Math.log(Math.tan(Math.PI / 4 + (latC * Math.PI) / 360)) / (2 * Math.PI);
         const o = (j * width + i) * 2;
@@ -705,7 +710,12 @@ export async function startApp(): Promise<void> {
     // (the draw pass below then adds this frame's segments). On moveend the
     // user's trail length is restored (no respawn needed: the particles are
     // where the simulation left them).
-    const trailFade = moving ? 0 : Math.pow(settings.trailLength, dt);
+    // Over the bright GIBS Blue Marble base the additive trails are hard to
+    // see: brighten each particle and shorten the trail half-life so the
+    // field reads as a denser, higher-contrast streak instead of a faint haze.
+    const brightBase = layerVisibility[GIBS_LAYER_ID] === true;
+    const trailBase = brightBase ? Math.min(settings.trailLength, 0.9) : settings.trailLength;
+    const trailFade = moving ? 0 : Math.pow(trailBase, dt);
     const j = currentJacobian(primary.crs);
     if (!j) return;
     gl.getError(); // drain
@@ -736,6 +746,7 @@ export async function startApp(): Promise<void> {
       // Retention per second: frame-rate independent trail decay. 0 while the
       // map moves, so each moving frame shows only the current positions.
       fade: trailFade,
+      brightness: brightBase ? 3 : 1,
       // GLOBE path when available; the affine uniforms above stay as the
       // documented fallback for transforms without projection data.
       globe: proj
