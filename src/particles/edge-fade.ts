@@ -1,32 +1,29 @@
 /**
- * Edge fade reference implementation.
+ * Data-support fade reference implementation.
  *
- * The draw shader (DRAW_VERT in shaders/simulation.glsl.ts) fades particles out
- * near the boundary of the field's rectangular bbox, so the bbox does not show
- * as a hard rim (the "circle" artifact around the Arctic field). This module is
- * the CPU mirror of that GLSL function: the unit tests pin its shape (1 in the
- * middle, 0 at the boundary) and the shader test pins that the GLSL uses the
- * same width and quadratic ramp.
+ * The draw shader (DRAW_VERT in shaders/simulation.glsl.ts) fades particle
+ * brightness by the local valid-mask support around the particle instead of
+ * by distance to the square field bbox. This module is the CPU mirror of that
+ * GLSL function: the unit tests pin its shape and the shader test pins that
+ * the GLSL uses the same threshold and smoothstep.
  */
 
 /**
- * Fraction of the field over which particles fade near each edge. Must match
- * EDGE_FADE_WIDTH in the draw shader. Wide enough that a polar field window (a
- * square around the pole) does not read as a bright ring at its rim.
+ * Fraction of local valid-mask support (0..1) needed for full brightness.
+ * Must match SUPPORT_FADE_FULL in DRAW_VERT. Below this the trail fades
+ * smoothly to 0 at mask/NoData boundaries.
  */
-export const EDGE_FADE_WIDTH = 0.25;
+export const SUPPORT_FADE_FULL = 0.8;
 
 /**
- * Distance-to-edge factor for a field UV point.
+ * Fade factor from the fraction of valid cells around a field point.
  *
- * @param u field UV x in [0,1] (0 = west edge, 1 = east edge)
- * @param v field UV y in [0,1] (0 = south edge, 1 = north edge)
- * @returns 0 exactly at the boundary, 1 once the point is EDGE_FADE_WIDTH
- *   inside it, a quadratic ramp in between; 0 outside [0,1]^2.
+ * @param support local valid-mask support in [0,1] (5x5 texel neighbourhood)
+ * @param full support fraction at which the fade reaches 1
+ * @returns 0 at/below zero support, 1 at/above `full`, smoothstep in between.
  */
-export function edgeFadeFactor(u: number, v: number, width = EDGE_FADE_WIDTH): number {
-  if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return 0;
-  const d = Math.min(u, 1 - u, v, 1 - v);
-  const t = Math.min(1, Math.max(0, d / width));
-  return t * t;
+export function supportFadeFactor(support: number, full = SUPPORT_FADE_FULL): number {
+  if (!(support > 0)) return 0;
+  const t = Math.min(1, support / full);
+  return t * t * (3 - 2 * t);
 }

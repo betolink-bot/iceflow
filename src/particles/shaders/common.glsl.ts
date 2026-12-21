@@ -84,17 +84,22 @@ vec3 sampleField(vec2 uv) {
   return vec3(acc.rg / wsum, 1.0);
 }
 
-// Fraction of valid texels in a 5x5 grid spanning +-10% of the field around
-// uv (~+-350 km at the 512 px Antarctic field). Spawn/respawn weight the
-// acceptance probability by this so particle density tapers broadly across
-// mask boundaries and NoData holes instead of ending at a hard rim.
-float localValidDensity(vec2 uv) {
+// Fraction of valid mask texels in the 5x5 texel neighbourhood around uv.
+// This is the local DATA support of the field: 1 inside valid data, tapering
+// to 0 at NoData and land-mask boundaries (and outside the field). The draw
+// pass fades trails by this instead of by distance to the square bbox edge,
+// so the field ends where its data ends and a polar view has no artificial
+// square-window rim.
+float localValidSupport(vec2 uv) {
+  vec2 st = uv * u_fieldSize;
+  ivec2 base = ivec2(floor(st));
+  ivec2 size = ivec2(u_fieldSize);
   float sum = 0.0;
   for (int dy = -2; dy <= 2; dy++) {
     for (int dx = -2; dx <= 2; dx++) {
-      vec2 tc = uv + vec2(float(dx), float(dy)) * 0.05;
-      if (tc.x < 0.0 || tc.x > 1.0 || tc.y < 0.0 || tc.y > 1.0) continue;
-      sum += texture(u_vxvy, tc).b;
+      ivec2 t = base + ivec2(dx, dy);
+      if (t.x < 0 || t.y < 0 || t.x >= size.x || t.y >= size.y) continue;
+      sum += step(0.5, texelFetch(u_vxvy, t, 0).b);
     }
   }
   return sum / 25.0;

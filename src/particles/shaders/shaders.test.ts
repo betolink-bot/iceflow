@@ -88,17 +88,23 @@ describe('shader sources', () => {
     expect(thresholds).toEqual(RAMP_STOPS.slice(1, -1).map((s) => s.t));
   });
 
-  it('density-weights spawn and respawn by the local valid-mask support', () => {
+  it('spawn/respawn sample the valid-mask support without density weighting', () => {
     const common = code(GLSL_COMMON);
-    expect(common).toMatch(/float localValidDensity\(vec2 uv\)/);
-    expect(common).toMatch(/texture\(u_vxvy, tc\)\.b/);
+    expect(common).toMatch(/float localValidSupport\(vec2 uv\)/);
+    expect(common).toMatch(/texelFetch\(u_vxvy, t, 0\)\.b/);
+    expect(common).not.toMatch(/localValidDensity/);
     const spawn = code(SPAWN_FRAG);
     const sim = code(SIM_FRAG);
-    expect(spawn).toMatch(/float density = localValidDensity\(uv\);/);
-    expect(spawn).toMatch(/float pick = hash12\(/);
-    expect(spawn).toMatch(/if \(pick > density\) continue;/);
-    expect(sim).toMatch(/float density = localValidDensity\(uv\);/);
-    expect(sim).toMatch(/if \(pick <= density\)/);
+    // Spawn and respawn reject candidates until the field mask is valid, so
+    // their distribution already follows the data support (uniform per valid
+    // area); the 9673f33 density-weighting did not flatten the profile and
+    // was reverted.
+    expect(spawn).toMatch(/vec3 s = sampleField\(uv\);/);
+    expect(spawn).toMatch(/if \(s\.z > 0\.0\)/);
+    expect(sim).toMatch(/vec3 s = sampleField\(uv\);/);
+    expect(sim).toMatch(/if \(s\.z > 0\.0\)/);
+    expect(spawn).not.toMatch(/pick/);
+    expect(sim).not.toMatch(/pick/);
   });
 
   it('uses the floor/cap uniforms so the shader matches speedToT in src/color-ramp.ts', () => {
@@ -113,17 +119,18 @@ describe('shader sources', () => {
 });
 
 describe('line-segment draw pass', () => {
-  it('fades particle brightness at the field edge with a monotone ramp', () => {
+  it('fades particle brightness by local DATA support, not the bbox edge', () => {
     const c = code(DRAW_VERT);
-    // Same width as src/particles/edge-fade.ts (EDGE_FADE_WIDTH), and the
-    // factor is applied to the segment color in field UV space. 0.25 rather
-    // than a hairline: a polar field window is square, so a narrow fade leaves
-    // a bright round rim around the pole.
-    expect(c).toMatch(/const float EDGE_FADE_WIDTH = 0\.25;/);
-    expect(c).toMatch(/float d = min\(min\(uv\.x, 1\.0 - uv\.x\), min\(uv\.y, 1\.0 - uv\.y\)\);/);
-    expect(c).toMatch(/float t = clamp\(d \/ EDGE_FADE_WIDTH, 0\.0, 1\.0\);/);
-    expect(c).toMatch(/return t \* t;/);
-    expect(c).toMatch(/v_color \*= edgeFade\(rpToFieldUV\(/);
+    // Same threshold as src/particles/edge-fade.ts (SUPPORT_FADE_FULL), and
+    // the factor is applied to the segment color in field UV space using the
+    // shared localValidSupport() helper (5x5 valid-mask texels), so the field
+    // tapers where the data ends rather than at the square bbox rim.
+    expect(c).toMatch(/const float SUPPORT_FADE_FULL = 0\.8;/);
+    expect(c).toMatch(/float supportFade\(vec2 uv\)/);
+    expect(c).toMatch(/smoothstep\(0\.0, SUPPORT_FADE_FULL, localValidSupport\(uv\)\)/);
+    expect(c).toMatch(/v_color \*= supportFade\(rpToFieldUV\(/);
+    expect(c).not.toMatch(/EDGE_FADE_WIDTH/);
+    expect(c).not.toMatch(/edgeFade\(/);
   });
 
   it('pairs two vertices per particle: previous then current state', () => {

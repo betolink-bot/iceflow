@@ -81,15 +81,7 @@ vec4 respawn(ivec2 texel) {
     vec2 uv = rpToFieldUV(rp);
     vec3 s = sampleField(uv);
     if (s.z > 0.0) {
-      // Density-weight the spawn by the local mask support: candidates near
-      // a mask boundary (coast, interior NoData) are accepted with probability
-      // equal to the smoothed valid fraction, so density eases out instead of
-      // ending at a dense rim.
-      float density = localValidDensity(uv);
-      float pick = hash12(seedBase + float(attempt) * 5.31 + 1.7);
-      if (pick <= density) {
-        return vec4(rp, hash12(seedBase + 3.3) * u_maxAge, length(s.xy));
-      }
+      return vec4(rp, hash12(seedBase + 3.3) * u_maxAge, length(s.xy));
     }
   }
   return vec4(0.0, 0.0, u_maxAge, 0.0);
@@ -166,9 +158,6 @@ void main() {
     if (rpBehindGlobe(rp)) continue;
 #endif
     if (s.z > 0.0) {
-      float density = localValidDensity(uv);
-      float pick = hash12(seedBase + float(attempt) * 5.31 + 1.7);
-      if (pick > density) continue;
       outState = vec4(rp, hash12(seedBase + 3.3) * u_maxAge, length(s.xy));
       return;
     }
@@ -206,29 +195,20 @@ uniform vec2 u_stateSize;   // particle state texture size (w, h)
 // tens of pixels depending on the viewport.
 const float SEGMENT_MAX_NDC = 0.08;
 /**
- * Edge feather: particles fade out over this fraction of the field on each
- * side, so the field's rectangular bbox does not show as a hard rim.
- *
- * The fade lives in field UV space, and on a polar view the field window is a
- * square around the pole, so a narrow fade leaves a bright round rim just
- * inside the bbox: the "concentric arcs" seen around Antarctica. Measured on
- * the 512x512 Antarctic window: at 0.03 the lit-trail histogram peaks at the
- * rim, at 0.25 the ring is gone and density follows the coast instead.
+ * Fraction of local valid support needed for full trail brightness. Matches
+ * SUPPORT_FADE_FULL in DRAW_VERT and src/particles/edge-fade.ts.
  */
-const float EDGE_FADE_WIDTH = 0.25;
+const float SUPPORT_FADE_FULL = 0.8;
 /**
- * Distance-to-edge factor in field UV space.
- *
- * A quadratic ramp, not a smoothstep: particles are dealt uniformly over the
- * bbox, so the density per ring already grows linearly toward the middle and
- * a smoothstep (flat near both ends) leaves a bright bump where it turns.
- * Measured on the polar view, the lit-trail radial profile peaked 1.9x over
- * its mean at the rim with a smoothstep; the power curve is monotone.
+ * Local DATA-support fade in field UV space: 1 inside valid data, tapering
+ * smoothly to 0 where the 5x5 valid-mask support vanishes. This replaces the
+ * old distance-to-bbox-edge fade: a polar field window is a square around the
+ * pole, so fading its rectangular rim drew a ring around the pole even where
+ * the data was valid up to the window edge. The local support follows the
+ * mask/NoData boundary instead, so the field ends where the data ends.
  */
-float edgeFade(vec2 uv) {
-  float d = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  float t = clamp(d / EDGE_FADE_WIDTH, 0.0, 1.0);
-  return t * t;
+float supportFade(vec2 uv) {
+  return smoothstep(0.0, SUPPORT_FADE_FULL, localValidSupport(uv));
 }
 out vec3 v_color;
 void main() {
@@ -259,9 +239,9 @@ void main() {
   }
   // One hue per segment: both endpoints use the CURRENT speed.
   v_color = rampColor(speedToT(curr.a));
-  // Soft field edge: fade the segment out near the field bbox boundary (in
-  // field UV space) instead of ending the field at a hard rectangular rim.
-  v_color *= edgeFade(rpToFieldUV(isCurrent ? curr.rg : prev.rg));
+  // Soft DATA edge: fade the segment out where local valid-mask support
+  // vanishes, instead of at the artificial rectangular bbox rim.
+  v_color *= supportFade(rpToFieldUV(isCurrent ? curr.rg : prev.rg));
 }
 `;
 
