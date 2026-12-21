@@ -160,10 +160,14 @@ export function createControls(
   collapseBtn.addEventListener('click', () => applyCollapsed(!collapsed, true));
 
   // Header
+  // Vite replaces this at build time; vitest does not run the define, hence
+  // the typeof guard (a bare reference would throw ReferenceError there).
+  const commitHash = typeof __COMMIT_HASH__ === 'undefined' ? 'dev' : __COMMIT_HASH__;
   const header = el('div', { class: 'panel-header' }, [
     el('div', { class: 'panel-title' }, [
       el('h1', {}, ['IceFlow']),
       el('div', { class: 'dataset-id', title: 'ITS_LIVE dataset id' }, [datasetId]),
+      el('div', { class: 'build-id', title: 'Deployed commit' }, [commitHash]),
     ]),
     collapseBtn,
   ]);

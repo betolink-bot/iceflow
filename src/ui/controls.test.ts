@@ -24,6 +24,17 @@ function checkbox(id: string): HTMLInputElement {
   return input;
 }
 
+describe('Header', () => {
+  it('shows the dataset id and the deployed commit hash', () => {
+    mount();
+    const id = document.querySelector('.dataset-id');
+    const build = document.querySelector('.build-id');
+    expect(id?.textContent).toBe('test-dataset');
+    // Vite injects __COMMIT_HASH__ at build time; under vitest it is absent.
+    expect(build?.textContent).toBe('dev');
+  });
+});
+
 describe('Layers controls', () => {
   beforeEach(() => {
     window.localStorage.clear();
