@@ -45,11 +45,19 @@ function fakeMap(layerIds: string[]): LayerMapLike & { layout: Map<string, unkno
 }
 
 describe('layer defaults', () => {
-  it('defines land on, graticule off, glaciers off', () => {
+  it('defines land on, graticule off, glaciers off, GIBS off', () => {
     const defaults = defaultLayerVisibility();
+    expect(defaults.gibs).toBe(false);
     expect(defaults.land).toBe(true);
     expect(defaults.graticule).toBe(false);
     expect(defaults.glaciers).toBe(false);
+  });
+
+  it('offers the NASA GIBS Blue Marble layer in the Layers section', () => {
+    const gibs = layerDefinition('gibs');
+    expect(gibs).toBeDefined();
+    expect(gibs!.label).toBe('Blue Marble (NASA GIBS)');
+    expect(gibs!.defaultVisible).toBe(false);
   });
 
   it('every layer has a stable unique id', () => {

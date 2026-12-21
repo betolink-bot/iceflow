@@ -15,7 +15,7 @@ export const PROJ4_REFS: Record<number, string> = {
   32645: '+proj=utm +zone=45 +datum=WGS84 +units=m +no_defs',
   32632: '+proj=utm +zone=32 +datum=WGS84 +units=m +no_defs',
   32638: '+proj=utm +zone=38 +datum=WGS84 +units=m +no_defs',
-  32767: '+proj=utm +zone=67 +south +datum=WGS84 +units=m +no_defs',
+  32767: '+proj=lcc +lat_1=15 +lat_2=65 +lat_0=30 +lon_0=95 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs',
   32718: '+proj=utm +zone=18 +south +datum=WGS84 +units=m +no_defs',
   32759: '+proj=utm +zone=59 +south +datum=WGS84 +units=m +no_defs',
 };
@@ -32,6 +32,12 @@ function pointsFor(epsg: number): { lon: number; lat: number }[] {
     return def.lat0! > 0
       ? lons.flatMap((lon) => [65, 72, 80, 85].map((lat) => ({ lon, lat })))
       : lons.flatMap((lon) => [-65, -72, -80, -85].map((lat) => ({ lon, lat })));
+  }
+  if (def.proj === 'lcc') {
+    // Inside the conic's useful area (Central Asia), around the origin.
+    return [-20, -10, 0, 10, 20].flatMap((dLon) =>
+      [-10, 0, 10, 20].map((dLat) => ({ lon: (def.lon0 ?? 0) + dLon, lat: (def.lat0 ?? 0) + dLat })),
+    );
   }
   const lon0 = ((def.zone ?? 1) - 1) * 6 - 180 + 3;
   const lats = def.south ? [-10, -35, -60, -75] : [10, 35, 60, 75];

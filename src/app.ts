@@ -31,6 +31,7 @@ import {
   mapJacobian,
   mat2ToGL,
   mercatorScreenCallbacks,
+  updateGlacierLayers,
   viewportLonLatBounds,
   viewportRPBounds,
 } from './map/map';
@@ -123,6 +124,11 @@ export async function startApp(): Promise<void> {
     },
     onLayerToggle: (id, visible) => {
       if (map) applyLayerVisibility(map as unknown as LayerMapLike, id, visible);
+      // Glaciers load on demand: toggling the group on may need to fetch the
+      // outline files of the currently selected regions.
+      if (id === 'glaciers' && map) {
+        void updateGlacierLayers(map, loaded.map((r) => r.region.id));
+      }
     },
   }, layerVisibility);
   root.append(mapContainer, glCanvas, controls.element);
@@ -429,6 +435,9 @@ export async function startApp(): Promise<void> {
     primary = loaded[0] ?? null;
     loadedExtents = loaded.map((r) => r.extent);
     noDataInView = loaded.length === 0;
+    // Glacier outlines follow the field selection: only the selected regions
+    // are downloaded (and only while the glaciers layer is on).
+    if (map) void updateGlacierLayers(map, loaded.map((r) => r.region.id));
     if (primary) {
       dataset = primary.dataset;
       controls.setStatus({

@@ -39,8 +39,8 @@ const DEG = Math.PI / 180;
 export interface CrsDefinition {
   epsg: number;
   name: string;
-  /** proj4 name: 'stere' or 'utm' (or 'tmerc' with explicit params). */
-  proj: 'stere' | 'utm' | 'tmerc';
+  /** proj4 name: 'stere', 'utm', 'tmerc' or 'lcc'. */
+  proj: 'stere' | 'utm' | 'tmerc' | 'lcc';
   ellipsoid?: Ellipsoid;
   /** For stere: latitude of origin / true scale, central meridian, k0. */
   lat0?: number;
@@ -52,6 +52,9 @@ export interface CrsDefinition {
   /** For utm: zone number and hemisphere. */
   zone?: number;
   south?: boolean;
+  /** For lcc: standard parallels. */
+  lat1?: number;
+  lat2?: number;
 }
 
 /** A forward/inverse projection pair for one region CRS. */
@@ -269,6 +272,66 @@ function tmInverse(p: TmParams, x: number, y: number): LonLat {
   return { lon: (lon / DEG + 540) % 360 - 180, lat: lat / DEG };
 }
 
+// --- lambert conformal conic (Snyder 15-1..15-11) --------------------------
+
+interface LccParams {
+  ell: Ellipsoid;
+  lat0: number; // radians
+  lat1: number; // radians
+  lat2: number; // radians
+  lon0: number; // radians
+  x0: number;
+  y0: number;
+  n: number;
+  F: number;
+  rho0: number;
+}
+
+/** t(phi) helper shared by the conic series (Snyder 15-9). */
+function lccT(phi: number, e: number): number {
+  const es = e * Math.sin(phi);
+  return Math.tan(Math.PI / 4 - phi / 2) / Math.pow((1 - es) / (1 + es), e / 2);
+}
+
+function lccParams(def: CrsDefinition): LccParams {
+  const ell = def.ellipsoid ?? WGS84;
+  const e = Math.sqrt(ell.e2);
+  const lat0 = (def.lat0 ?? 0) * DEG;
+  const lat1 = (def.lat1 ?? def.lat0 ?? 0) * DEG;
+  const lat2 = (def.lat2 ?? def.lat1 ?? def.lat0 ?? 0) * DEG;
+  const m = (phi: number) => Math.cos(phi) / Math.sqrt(1 - ell.e2 * Math.sin(phi) ** 2);
+  const t1 = lccT(lat1, e);
+  const t2 = lccT(lat2, e);
+  const n =
+    Math.abs(lat1 - lat2) < 1e-9
+      ? Math.sin(lat1)
+      : (Math.log(m(lat1)) - Math.log(m(lat2))) / (Math.log(t1) - Math.log(t2));
+  const F = (m(lat1) / (n * Math.pow(t1, n)));
+  const rho0 = ell.a * F * Math.pow(lccT(lat0, e), n);
+  return { ell, lat0, lat1, lat2, lon0: (def.lon0 ?? 0) * DEG, x0: def.x0 ?? 0, y0: def.y0 ?? 0, n, F, rho0 };
+}
+
+function lccForward(p: LccParams, lonDeg: number, latDeg: number): XY {
+  const e = Math.sqrt(p.ell.e2);
+  const rho = p.ell.a * p.F * Math.pow(lccT(latDeg * DEG, e), p.n);
+  const theta = p.n * (lonDeg * DEG - p.lon0);
+  return { x: p.x0 + rho * Math.sin(theta), y: p.y0 + p.rho0 - rho * Math.cos(theta) };
+}
+
+function lccInverse(p: LccParams, x: number, y: number): LonLat {
+  const e = Math.sqrt(p.ell.e2);
+  const dx = x - p.x0;
+  const dy = p.rho0 - (y - p.y0);
+  const rho = Math.sign(p.n) * Math.hypot(dx, dy);
+  if (rho === 0) return { lon: p.lon0 / DEG, lat: (p.n > 0 ? 90 : -90) };
+  const theta = Math.atan2(dx, dy);
+  const t = Math.pow(rho / (p.ell.a * p.F), 1 / p.n);
+  return {
+    lon: ((p.lon0 + theta / p.n) / DEG + 540) % 360 - 180,
+    lat: latFromT(t, e) / DEG,
+  };
+}
+
 // --- CRS table -------------------------------------------------------------
 
 /**
@@ -299,7 +362,20 @@ export const KNOWN_CRS: Record<number, CrsDefinition> = {
   32645: { epsg: 32645, name: 'WGS 84 / UTM zone 45N', proj: 'utm', ellipsoid: WGS84, zone: 45 },
   32632: { epsg: 32632, name: 'WGS 84 / UTM zone 32N', proj: 'utm', ellipsoid: WGS84, zone: 32 },
   32638: { epsg: 32638, name: 'WGS 84 / UTM zone 38N', proj: 'utm', ellipsoid: WGS84, zone: 38 },
-  32767: { epsg: 32767, name: 'WGS 84 / UTM zone 67S', proj: 'utm', ellipsoid: WGS84, zone: 67, south: true },
+  // RGI14A's COG carries ProjectedCSTypeGeoKey 32767 ("user-defined") but its
+  // GeoKeys spell out Asia_North_Lambert_Conformal_Conic: standard parallels
+  // 15/65, origin 95E 30N. Treating 32767 as UTM zone 67S would put the region
+  // in the Ross Sea and make it unselectable for its actual data.
+  32767: {
+    epsg: 32767,
+    name: 'Asia North Lambert Conformal Conic',
+    proj: 'lcc',
+    ellipsoid: WGS84,
+    lat0: 30,
+    lat1: 15,
+    lat2: 65,
+    lon0: 95,
+  },
   32718: { epsg: 32718, name: 'WGS 84 / UTM zone 18S', proj: 'utm', ellipsoid: WGS84, zone: 18, south: true },
   32759: { epsg: 32759, name: 'WGS 84 / UTM zone 59S', proj: 'utm', ellipsoid: WGS84, zone: 59, south: true },
 };
@@ -333,16 +409,27 @@ export function createCrs(epsg: number, proj4Def?: string): Crs {
             definition: def,
           };
         })()
-      : (() => {
-          const p = tmParamsForUtm(def);
-          return {
-            epsg,
-            name: def.name,
-            forward: (lon, lat) => tmForward(p, lon, lat),
-            inverse: (x, y) => tmInverse(p, x, y),
-            definition: def,
-          };
-        })();
+      : def.proj === 'lcc'
+        ? (() => {
+            const p = lccParams(def);
+            return {
+              epsg,
+              name: def.name,
+              forward: (lon, lat) => lccForward(p, lon, lat),
+              inverse: (x, y) => lccInverse(p, x, y),
+              definition: def,
+            };
+          })()
+        : (() => {
+            const p = tmParamsForUtm(def);
+            return {
+              epsg,
+              name: def.name,
+              forward: (lon, lat) => tmForward(p, lon, lat),
+              inverse: (x, y) => tmInverse(p, x, y),
+              definition: def,
+            };
+          })();
   crsCache.set(key, crs);
   return crs;
 }

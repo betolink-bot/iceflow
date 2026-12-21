@@ -55,9 +55,10 @@ export interface LayerDefinition {
 
 /**
  * Base layers shown in the "Layers" section. Order is the stacking order
- * (land first, then graticule, then glaciers on top).
+ * (raster base first, then land, then graticule, then glaciers on top).
  */
 export const LAYER_DEFINITIONS: readonly LayerDefinition[] = [
+  { id: 'gibs', label: 'Blue Marble (NASA GIBS)', defaultVisible: false },
   { id: 'land', label: 'Land outline', defaultVisible: true },
   { id: 'graticule', label: 'Graticule', defaultVisible: false },
   { id: 'glaciers', label: 'Glacier outlines + names', defaultVisible: false },
@@ -90,6 +91,32 @@ export const GLACIER_REGIONS: readonly GlacierRegion[] = [
 
 /** Size budget for one committed glacier file (the task's target). */
 export const GLACIER_FILE_BUDGET_BYTES = 3 * 1024 * 1024;
+
+/**
+ * Which prepared glacier files a view needs: at most one per selected field
+ * region, in selection order (best region first), skipping regions without a
+ * prepared file. Lazy loading uses this so a view only downloads the outlines
+ * of the regions whose velocity data it is actually showing.
+ *
+ * @param selectedRgiIds RGI region ids of the loaded field regions
+ * @param regions available prepared regions (default GLACIER_REGIONS)
+ */
+export function glacierRegionsForSelection(
+  selectedRgiIds: readonly string[],
+  regions: readonly GlacierRegion[] = GLACIER_REGIONS,
+): GlacierRegion[] {
+  const byRgi = new Map(regions.map((r) => [r.rgiId, r]));
+  const out: GlacierRegion[] = [];
+  const seen = new Set<string>();
+  for (const id of selectedRgiIds) {
+    const region = byRgi.get(id);
+    if (region && !seen.has(region.id)) {
+      out.push(region);
+      seen.add(region.id);
+    }
+  }
+  return out;
+}
 
 /**
  * Validate a parsed glacier collection. Throws with a readable message so a

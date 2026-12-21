@@ -38,6 +38,7 @@ describe('Layers controls', () => {
       expect(input.checked).toBe(layer.defaultVisible);
     }
     expect(handle.getLayers()).toEqual({
+      gibs: false,
       land: true,
       graticule: false,
       glaciers: false,

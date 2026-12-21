@@ -28,9 +28,11 @@ import type { Crs } from '../data/crs';
 import { createCrs } from '../data/crs';
 import type { LonLatBBox } from '../data/itslive/regions';
 import { lonRange, normalizeLonLatBBox } from '../data/itslive/regions';
-import { GLACIER_LABEL_FONT, GLACIER_REGIONS, loadGlacierCollection } from './glaciers';
-import type { GlacierCollection } from './glaciers';
+import { GLACIER_LABEL_FONT, glacierRegionsForSelection, loadGlacierCollection } from './glaciers';
+import type { GlacierCollection, GlacierRegion } from './glaciers';
+import { GIBS_LAYER_ID, GIBS_RASTER_LAYER, GIBS_RASTER_PAINT, GIBS_SOURCE_ID, gibsRasterSource } from './gibs';
 import { meridianFeatures } from './graticule';
+import { splitFeatureCollectionAtAntimeridian } from './antimeridian';
 import { applyLayerVisibility } from './layers';
 import type { LayerMapLike, LayerVisibility } from './layers';
 
@@ -342,6 +344,9 @@ export async function createMap(
       } catch (err) {
         console.warn('IceFlow: globe projection unavailable, staying 2D', err);
       }
+      // Raster base layer: add it first so it sits above the background and
+      // below every vector context layer (land, graticule, glaciers).
+      addGIBLayer(map, visibility);
       // Geographic context: a bundled 110m land outline (no external tiles,
       // so it works offline and in sandboxes) plus a meridian graticule and
       // glacier outlines, each behind a Layers checkbox.
@@ -374,9 +379,33 @@ export async function createMap(
 }
 
 /**
+ * Add the NASA GIBS Blue Marble raster base layer (see gibs.ts) as the lowest
+ * layer above the background. Non-fatal: if the style rejects it (or tiles
+ * later fail), the map keeps its background color and everything else draws.
+ * Its initial visibility comes from the persisted Layers state.
+ */
+function addGIBLayer(map: import('maplibre-gl').Map, visibility: LayerVisibility): void {
+  try {
+    map.addSource(GIBS_SOURCE_ID, gibsRasterSource());
+    map.addLayer({
+      id: GIBS_RASTER_LAYER,
+      type: 'raster',
+      source: GIBS_SOURCE_ID,
+      paint: { ...GIBS_RASTER_PAINT },
+    });
+    applyLayerVisibility(map as LayerMapLike, GIBS_LAYER_ID, visibility[GIBS_LAYER_ID] ?? false);
+  } catch (err) {
+    // A missing style/source must never take the app down: the particle
+    // layer works over the plain background.
+    console.warn('IceFlow: GIBS base layer unavailable', err);
+  }
+}
+
+/**
  * Add geographic context to the globe: a 110m land outline bundled with the
- * app (public/countries-110m.json), a meridian graticule and the prepared
- * glacier outlines, all from bundled files (no external tile server).
+ * app (public/countries-110m.json), a meridian graticule, and lazy glacier
+ * outline hooks, all from bundled or per-region files (no external tile
+ * server except the optional GIBS base).
  *
  * Every context element belongs to a switchable layer group (`land`,
  * `graticule`, `glaciers`, see LAYER_DEFINITIONS): layer ids are
@@ -384,7 +413,7 @@ export async function createMap(
  * group with `applyLayerVisibility`.
  *
  * The graticule is meridians only: parallels read as rings on a globe and are
- * the artifact this avoids. MapLibre handles the antimeridian for lines.
+ * the artifact this avoids.
  *
  * Failures are logged and ignored: the particle layer works without any
  * basemap.
@@ -394,6 +423,9 @@ async function addGlobeContext(
   visibility: LayerVisibility,
 ): Promise<void> {
   try {
+    // Glacier layers are created on demand (see updateGlacierLayers): a view
+    // only downloads the outlines of the regions whose field it shows.
+    initGlacierLayers(map, visibility);
     const res = await fetch(`${import.meta.env.BASE_URL}countries-110m.json`);
     if (!res.ok) return;
     const { feature } = await import('topojson-client');
@@ -404,9 +436,13 @@ async function addGlobeContext(
     const countries = topo.objects.countries;
     if (!countries) return;
     const geo = feature(topo as Parameters<typeof feature>[0], countries);
+    // Split rings/lines at the antimeridian: the source data has a handful of
+    // segments written as a 179 -> -179 jump, which MapLibre draws as a line
+    // straight across the map at low zoom instead of the short way round.
+    const splitGeo = splitFeatureCollectionAtAntimeridian(geo as unknown as GeoJSON.FeatureCollection);
     map.addSource('land', {
       type: 'geojson',
-      data: geo as unknown as GeoJSON.FeatureCollection,
+      data: splitGeo,
     });
     map.addLayer({
       id: 'land-fill',
@@ -434,7 +470,6 @@ async function addGlobeContext(
       paint: { 'line-color': '#274052', 'line-width': 0.5, 'line-opacity': 0.8 },
     });
 
-    await addGlacierLayers(map);
   } catch (err) {
     // No basemap context available: keep the globe background only, but say
     // why in the console so a silent failure is diagnosable.
@@ -447,63 +482,149 @@ async function addGlobeContext(
 }
 
 /**
- * Glacier outline + name layers for every prepared region (currently
- * Greenland). Outlines are thin lines; names are at most GLACIER_LABEL_LIMIT
- * labels chosen by the prepare script, drawn as a symbol layer. The glyphs
- * are bundled under public/glyphs (generated once from a system font; see
- * README), so no glyph server is needed. Both layers share the region's
- * source and the `glaciers` layer group, so one checkbox toggles them.
+ * Lazy glacier layers: one entry per map.
+ *
+ * A region's outline file is downloaded only when that region is both
+ * selected (its velocity field is loaded) and the `glaciers` layer is on;
+ * each file is loaded at most once and its layers are then shown/hidden
+ * per region as the selection changes.
  */
-async function addGlacierLayers(map: import('maplibre-gl').Map): Promise<void> {
-  for (const region of GLACIER_REGIONS) {
-    let collection: GlacierCollection;
-    try {
-      collection = await loadGlacierCollection(region, import.meta.env.BASE_URL);
-    } catch (err) {
-      console.warn(`IceFlow: glacier layer ${region.id} unavailable`, err);
-      continue;
-    }
-    const sourceId = `glaciers-${region.id}`;
-    map.addSource(sourceId, {
-      type: 'geojson',
-      data: collection as unknown as GeoJSON.FeatureCollection,
-    });
-    map.addLayer({
-      id: `glaciers-${region.id}-outline`,
-      type: 'line',
-      source: sourceId,
-      paint: {
-        // Dim and hairline: at overview zooms thousands of outlines would
-        // otherwise merge into white noise over the particle field.
-        'line-color': '#8fc3e8',
-        'line-width': 0.4,
-        'line-opacity': 0.35,
-      },
-    });
-    // Only features with a label property get text; the rest render nothing
-    // (the text field is empty for them, so they never take a label slot).
-    // Labels fade in as you zoom so they declutter the wide views.
-    map.addLayer({
-      id: `glaciers-${region.id}-labels`,
-      type: 'symbol',
-      source: sourceId,
-      layout: {
-        'text-field': ['get', 'label'],
-        'text-font': [GLACIER_LABEL_FONT],
-        'text-size': ['interpolate', ['linear'], ['zoom'], 3, 9, 6, 12],
-        'text-allow-overlap': false,
-        'text-ignore-placement': false,
-        'text-padding': 6,
-        'text-max-width': 8,
-      },
-      paint: {
-        'text-color': '#d7ecff',
-        'text-halo-color': '#0b1520',
-        'text-halo-width': 1.2,
-        'text-opacity': ['interpolate', ['linear'], ['zoom'], 2, 0, 3.5, 1],
-      },
-    });
+interface GlacierLayerState {
+  /** Glacier region id -> add promise (resolves when the layers exist). */
+  loaded: Map<string, Promise<void>>;
+  /** Glacier region ids of the current field selection. */
+  selected: Set<string>;
+  /** Shared Layers visibility object (mutated by the checkboxes). */
+  visibility: LayerVisibility;
+}
+
+const glacierLayerStates = new WeakMap<import('maplibre-gl').Map, GlacierLayerState>();
+
+/** Latest selection requested before the style was ready (replayed on init). */
+const pendingGlacierSelections = new WeakMap<import('maplibre-gl').Map, string[]>();
+
+/**
+ * Create the lazy glacier state for a map. Called by addGlobeContext once the
+ * style is ready (the layers themselves are added by updateGlacierLayers).
+ */
+function initGlacierLayers(map: import('maplibre-gl').Map, visibility: LayerVisibility): void {
+  glacierLayerStates.set(map, { loaded: new Map(), selected: new Set(), visibility });
+  // A field may have loaded before the style did: apply that selection now.
+  const pending = pendingGlacierSelections.get(map);
+  if (pending) {
+    pendingGlacierSelections.delete(map);
+    void updateGlacierLayers(map, pending);
   }
+}
+
+/**
+ * Bring the glacier layers in line with the current selection and Layers
+ * checkbox: download the files of newly needed regions (selected RGI regions
+ * that have a prepared file, only while the layer is visible) and hide every
+ * region that is not currently selected. Safe to call often; files are
+ * loaded once.
+ */
+export async function updateGlacierLayers(
+  map: import('maplibre-gl').Map,
+  selectedRgiIds: readonly string[],
+): Promise<void> {
+  const state = glacierLayerStates.get(map);
+  if (!state) {
+    // Style not ready yet: remember the selection for initGlacierLayers.
+    pendingGlacierSelections.set(map, [...selectedRgiIds]);
+    return;
+  }
+  const wanted = glacierRegionsForSelection(selectedRgiIds);
+  state.selected = new Set(wanted.map((r) => r.id));
+  if (state.visibility.glaciers) {
+    await Promise.all(
+      wanted.map(async (region) => {
+        let pending = state.loaded.get(region.id);
+        if (!pending) {
+          pending = addGlacierRegionLayers(map, region);
+          state.loaded.set(region.id, pending);
+        }
+        try {
+          await pending;
+        } catch (err) {
+          // A failed file must not retry forever: drop it so a later
+          // selection change can try again.
+          state.loaded.delete(region.id);
+          console.warn(`IceFlow: glacier layer ${region.id} unavailable`, err);
+        }
+      }),
+    );
+  }
+  applyGlacierVisibility(map, state);
+}
+
+/** Show/hide each loaded glacier region: visible only when selected and the group is on. */
+function applyGlacierVisibility(map: import('maplibre-gl').Map, state: GlacierLayerState): void {
+  const groupVisible = state.visibility.glaciers ?? false;
+  for (const regionId of state.loaded.keys()) {
+    const visible = groupVisible && state.selected.has(regionId);
+    for (const suffix of ['outline', 'labels']) {
+      const id = `glaciers-${regionId}-${suffix}`;
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+      }
+    }
+  }
+}
+
+/**
+ * Glacier outline + name layers for one prepared region. Outlines are thin
+ * lines; names are at most GLACIER_LABEL_LIMIT labels chosen by the prepare
+ * script, drawn as a symbol layer. The glyphs are bundled under public/glyphs
+ * (generated once from a system font; see README), so no glyph server is
+ * needed. Both layers share the region's source and the `glaciers` layer
+ * group, so one checkbox toggles them.
+ */
+async function addGlacierRegionLayers(
+  map: import('maplibre-gl').Map,
+  region: GlacierRegion,
+): Promise<void> {
+  const collection: GlacierCollection = await loadGlacierCollection(region, import.meta.env.BASE_URL);
+  const sourceId = `glaciers-${region.id}`;
+  map.addSource(sourceId, {
+    type: 'geojson',
+    data: collection as unknown as GeoJSON.FeatureCollection,
+  });
+  map.addLayer({
+    id: `glaciers-${region.id}-outline`,
+    type: 'line',
+    source: sourceId,
+    paint: {
+      // Dim and hairline: at overview zooms thousands of outlines would
+      // otherwise merge into white noise over the particle field.
+      'line-color': '#8fc3e8',
+      'line-width': 0.4,
+      'line-opacity': 0.35,
+    },
+  });
+  // Only features with a label property get text; the rest render nothing
+  // (the text field is empty for them, so they never take a label slot).
+  // Labels fade in as you zoom so they declutter the wide views.
+  map.addLayer({
+    id: `glaciers-${region.id}-labels`,
+    type: 'symbol',
+    source: sourceId,
+    layout: {
+      'text-field': ['get', 'label'],
+      'text-font': [GLACIER_LABEL_FONT],
+      'text-size': ['interpolate', ['linear'], ['zoom'], 3, 9, 6, 12],
+      'text-allow-overlap': false,
+      'text-ignore-placement': false,
+      'text-padding': 6,
+      'text-max-width': 8,
+    },
+    paint: {
+      'text-color': '#d7ecff',
+      'text-halo-color': '#0b1520',
+      'text-halo-width': 1.2,
+      'text-opacity': ['interpolate', ['linear'], ['zoom'], 2, 0, 3.5, 1],
+    },
+  });
 }
 
 /** Convert a MapLibre map to the Jacobian at the current viewport. */

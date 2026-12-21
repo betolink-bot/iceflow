@@ -14,6 +14,7 @@ import {
   GLACIER_FILE_BUDGET_BYTES,
   GLACIER_LABEL_LIMIT,
   GLACIER_REGIONS,
+  glacierRegionsForSelection,
   loadGlacierCollection,
   parseGlacierCollection,
 } from './glaciers';
@@ -95,6 +96,29 @@ describe('loadGlacierCollection', () => {
 
   it('throws a readable error on HTTP failure', async () => {
     await expect(loadGlacierCollection(region, '/', fakeFetch({}, 404))).rejects.toThrow(/HTTP 404/);
+  });
+});
+
+describe('glacierRegionsForSelection', () => {
+  const regions = [
+    { id: 'a', name: 'A', rgiId: 'RGI01A', file: 'a.geojson', bbox: { minLon: -1, minLat: -1, maxLon: 1, maxLat: 1 } },
+    { id: 'b', name: 'B', rgiId: 'RGI05A', file: 'b.geojson', bbox: { minLon: -1, minLat: -1, maxLon: 1, maxLat: 1 } },
+  ];
+
+  it('loads only the regions whose field is selected, best first', () => {
+    expect(glacierRegionsForSelection(['RGI05A', 'RGI01A'], regions).map((r) => r.id)).toEqual(['b', 'a']);
+  });
+
+  it('skips regions without a prepared file', () => {
+    expect(glacierRegionsForSelection(['RGI02A', 'RGI01A'], regions).map((r) => r.id)).toEqual(['a']);
+  });
+
+  it('never loads the same region twice', () => {
+    expect(glacierRegionsForSelection(['RGI01A', 'RGI01A'], regions).map((r) => r.id)).toEqual(['a']);
+  });
+
+  it('loads nothing when no region is selected', () => {
+    expect(glacierRegionsForSelection([], regions)).toEqual([]);
   });
 });
 
