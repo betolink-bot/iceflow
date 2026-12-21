@@ -102,9 +102,11 @@ describe('shader sources', () => {
 describe('line-segment draw pass', () => {
   it('fades particle brightness at the field edge with a smoothstep', () => {
     const c = code(DRAW_VERT);
-    // Same 3% width as src/particles/edge-fade.ts (EDGE_FADE_WIDTH), and the
-    // factor is applied to the segment color in field UV space.
-    expect(c).toMatch(/const float EDGE_FADE_WIDTH = 0\.03;/);
+    // Same width as src/particles/edge-fade.ts (EDGE_FADE_WIDTH), and the
+    // factor is applied to the segment color in field UV space. 0.25 rather
+    // than a hairline: a polar field window is square, so a narrow fade leaves
+    // a bright round rim around the pole.
+    expect(c).toMatch(/const float EDGE_FADE_WIDTH = 0\.25;/);
     expect(c).toMatch(/float d = min\(min\(uv\.x, 1\.0 - uv\.x\), min\(uv\.y, 1\.0 - uv\.y\)\);/);
     expect(c).toMatch(/return smoothstep\(0\.0, EDGE_FADE_WIDTH, d\);/);
     expect(c).toMatch(/v_color \*= edgeFade\(rpToFieldUV\(/);

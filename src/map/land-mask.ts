@@ -43,15 +43,6 @@ export interface LandMask {
 const DEFAULT_BUFFER_METRES = 15_000;
 
 /**
- * Maximum distance from the South Pole (metres) kept by the Antarctic field
- * footprint. Beyond this radius the mosaic is mostly outer-coast/ice-front
- * fringe mixed with offshore drift that the coarse mask boundary cannot
- * separate reliably; the acceptance check also requires no surviving cells
- * beyond 2500 km. Probes still test the land mask itself, which is not capped.
- */
-export const ANTARCTIC_FIELD_MAX_RADIUS = 2_500_000;
-
-/**
  * Convert the mask GeoJSON into a CRS-metres mask. Rings the projection
  * cannot represent are skipped. Points within `bufferMetres` of a polygon
  * boundary are treated as inside (default 15 km, see above).
@@ -136,14 +127,13 @@ export function buildLandMask(
 }
 
 /**
- * Field footprint for the Antarctic mosaic: land/ice-shelf mask plus the
- * 2500 km polar radius cap. Shared by the app and the verification script so
- * both measure the field the shaders actually receive.
+ * Field footprint for the Antarctic mosaic: the land/ice-shelf mask. Shared by
+ * the app and the verification script so both measure the field the shaders
+ * actually receive. No radius cap: the mask decides, so ice shelves and the
+ * peninsula keep their data at any distance from the pole.
  */
 export function landMaskFootprint(mask: LandMask): (x: number, y: number) => boolean {
-  return (x, y) =>
-    x * x + y * y <= ANTARCTIC_FIELD_MAX_RADIUS * ANTARCTIC_FIELD_MAX_RADIUS &&
-    mask.contains(x, y);
+  return (x, y) => mask.contains(x, y);
 }
 
 /** Even-odd ray cast against a closed ring stored as [x0, y0, x1, y1, ...]. */

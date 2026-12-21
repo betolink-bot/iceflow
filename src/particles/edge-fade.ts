@@ -9,8 +9,12 @@
  * same width and smoothstep.
  */
 
-/** Fraction of the field over which particles fade near each edge. */
-export const EDGE_FADE_WIDTH = 0.03;
+/**
+ * Fraction of the field over which particles fade near each edge. Must match
+ * EDGE_FADE_WIDTH in the draw shader. Wide enough that a polar field window (a
+ * square around the pole) does not read as a bright ring at its rim.
+ */
+export const EDGE_FADE_WIDTH = 0.25;
 
 /**
  * Distance-to-edge factor for a field UV point.

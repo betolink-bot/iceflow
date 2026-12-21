@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ANTARCTIC_FIELD_MAX_RADIUS,
   buildLandMask,
   landMaskFootprint,
 } from './land-mask';
@@ -72,11 +71,18 @@ describe('buildLandMask', () => {
     expect(mask.contains(0, 0)).toBe(false);
   });
 
-  it('caps the Antarctic field footprint at the polar radius', () => {
-    const mask = buildLandMask(square(0, 0, 10_000), fakeCrs, 0);
+  it('keeps the Antarctic field footprint to the mask, with no radius cap', () => {
+    // Two boxes: one around the pole, one far away (3000 km, beyond the old
+    // 2500 km cap, like an ice shelf or the peninsula tip).
+    const mask = buildLandMask(
+      { features: [...square(0, 0, 10).features, ...square(3_000, 0, 1).features] },
+      fakeCrs,
+      0,
+    );
     const keep = landMaskFootprint(mask);
     expect(keep(0, 0)).toBe(true);
-    expect(keep(ANTARCTIC_FIELD_MAX_RADIUS - 1, 0)).toBe(true);
-    expect(keep(ANTARCTIC_FIELD_MAX_RADIUS + 1, 0)).toBe(false);
+    expect(keep(3_000_000, 0)).toBe(true);
+    // Still a pure mask test: outside the polygons is dropped.
+    expect(keep(2_000_000, 0)).toBe(false);
   });
 });

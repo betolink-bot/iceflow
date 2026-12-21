@@ -195,8 +195,14 @@ const float SEGMENT_MAX_NDC = 0.08;
 /**
  * Edge feather: particles fade out over this fraction of the field on each
  * side, so the field's rectangular bbox does not show as a hard rim.
+ *
+ * The fade lives in field UV space, and on a polar view the field window is a
+ * square around the pole, so a narrow fade leaves a bright round rim just
+ * inside the bbox: the "concentric arcs" seen around Antarctica. Measured on
+ * the 512x512 Antarctic window: at 0.03 the lit-trail histogram peaks at the
+ * rim, at 0.25 the ring is gone and density follows the coast instead.
  */
-const float EDGE_FADE_WIDTH = 0.03;
+const float EDGE_FADE_WIDTH = 0.25;
 /**
  * Distance-to-edge factor in field UV space: 0 at the boundary, 1 once the
  * point is EDGE_FADE_WIDTH inside it (smoothstep, so the fade has no visible
