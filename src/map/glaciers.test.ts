@@ -1,15 +1,16 @@
 /**
  * Glacier data tests.
  *
- * The loader is tested against a tiny inline fixture (not the real 0.9 MB
- * file). One extra suite checks the committed Greenland file: it parses, its
- * outlines are valid polygons, it respects the label limit, and it stays
- * within the size budget.
+ * The loader is tested against a tiny inline fixture (not the real files). One
+ * extra suite checks every committed region file: it parses, its outlines are
+ * valid polygons inside the region bbox, it respects the label limit, and it
+ * stays within the size budget.
  */
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { RGI_REGION_IDS } from '../data/itslive/catalog';
 import {
   GLACIER_FILE_BUDGET_BYTES,
   GLACIER_LABEL_LIMIT,
@@ -120,41 +121,62 @@ describe('glacierRegionsForSelection', () => {
   it('loads nothing when no region is selected', () => {
     expect(glacierRegionsForSelection([], regions)).toEqual([]);
   });
+
+  it('selects each catalog region of the real GLACIER_REGIONS by its RGI id', () => {
+    for (const region of GLACIER_REGIONS) {
+      expect(glacierRegionsForSelection([region.rgiId])).toEqual([region]);
+    }
+    // Two selected fields load two files, best first.
+    const [first, second] = GLACIER_REGIONS;
+    expect(glacierRegionsForSelection([second!.rgiId, first!.rgiId]).map((r) => r.id)).toEqual([
+      second!.id,
+      first!.id,
+    ]);
+  });
 });
 
-describe('committed Greenland glacier file', () => {
-  const region = GLACIER_REGIONS.find((r) => r.id === 'greenland')!;
-  const path = join(__dirname, '..', '..', 'public', 'glaciers', region.file);
-  const text = readFileSync(path, 'utf8');
-
-  it('is within the 3 MB budget', () => {
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(GLACIER_FILE_BUDGET_BYTES);
+describe('committed glacier files', () => {
+  it('cover every ITS_LIVE catalog region exactly once', () => {
+    expect(GLACIER_REGIONS.map((r) => r.rgiId).sort()).toEqual([...RGI_REGION_IDS].sort());
+    expect(new Set(GLACIER_REGIONS.map((r) => r.id)).size).toBe(GLACIER_REGIONS.length);
+    expect(new Set(GLACIER_REGIONS.map((r) => r.file)).size).toBe(GLACIER_REGIONS.length);
   });
 
-  it('parses and has valid outlines', () => {
-    const collection = parseGlacierCollection(JSON.parse(text));
-    expect(collection.features.length).toBeGreaterThan(1000);
-    for (const f of collection.features) {
-      const rings = f.geometry.type === 'Polygon' ? f.geometry.coordinates : f.geometry.coordinates.flat();
-      for (const ring of rings) {
-        expect(ring.length).toBeGreaterThanOrEqual(4);
-        // Closed ring, finite coordinates, inside the prepared bbox.
-        expect(ring[0]).toEqual(ring[ring.length - 1]);
-        for (const [lon, lat] of ring) {
-          expect(Number.isFinite(lon) && Number.isFinite(lat)).toBe(true);
-          expect(lon!).toBeGreaterThanOrEqual(region.bbox.minLon - 0.5);
-          expect(lon!).toBeLessThanOrEqual(region.bbox.maxLon + 0.5);
-          expect(lat!).toBeGreaterThanOrEqual(region.bbox.minLat - 0.5);
-          expect(lat!).toBeLessThanOrEqual(region.bbox.maxLat + 0.5);
+  for (const region of GLACIER_REGIONS) {
+    describe(`${region.name} (${region.rgiId})`, () => {
+      const path = join(__dirname, '..', '..', 'public', 'glaciers', region.file);
+      const text = readFileSync(path, 'utf8');
+
+      it('is within the 3 MB budget', () => {
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(GLACIER_FILE_BUDGET_BYTES);
+      });
+
+      it('parses and has valid outlines inside the region bbox', () => {
+        const collection = parseGlacierCollection(JSON.parse(text));
+        expect(collection.features.length).toBeGreaterThan(0);
+        for (const f of collection.features) {
+          const rings = f.geometry.type === 'Polygon' ? f.geometry.coordinates : f.geometry.coordinates.flat();
+          for (const ring of rings) {
+            expect(ring.length).toBeGreaterThanOrEqual(4);
+            // Closed ring, finite coordinates, inside the prepared bbox.
+            expect(ring[0]).toEqual(ring[ring.length - 1]);
+            for (const [lon, lat] of ring) {
+              expect(Number.isFinite(lon) && Number.isFinite(lat)).toBe(true);
+              expect(lon!).toBeGreaterThanOrEqual(region.bbox.minLon - 0.5);
+              expect(lon!).toBeLessThanOrEqual(region.bbox.maxLon + 0.5);
+              expect(lat!).toBeGreaterThanOrEqual(region.bbox.minLat - 0.5);
+              expect(lat!).toBeLessThanOrEqual(region.bbox.maxLat + 0.5);
+            }
+          }
         }
-      }
-    }
-  });
+      });
 
-  it('carries at most GLACIER_LABEL_LIMIT labels', () => {
-    const collection = parseGlacierCollection(JSON.parse(text));
-    expect(collection.features.filter((f) => f.properties.label).length).toBeLessThanOrEqual(
-      GLACIER_LABEL_LIMIT,
-    );
-  });
+      it('carries at most GLACIER_LABEL_LIMIT labels', () => {
+        const collection = parseGlacierCollection(JSON.parse(text));
+        expect(collection.features.filter((f) => f.properties.label).length).toBeLessThanOrEqual(
+          GLACIER_LABEL_LIMIT,
+        );
+      });
+    });
+  }
 });

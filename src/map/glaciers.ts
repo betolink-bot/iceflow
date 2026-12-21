@@ -64,7 +64,7 @@ export const LAYER_DEFINITIONS: readonly LayerDefinition[] = [
   { id: 'glaciers', label: 'Glacier outlines + names', defaultVisible: false },
 ];
 
-/** Glacier regions with a prepared file. Add regions here as they are prepared. */
+/** Glacier regions with a prepared file, one per ITS_LIVE catalog region. */
 export interface GlacierRegion {
   /** Stable id, used in the file path. */
   id: string;
@@ -74,18 +74,129 @@ export interface GlacierRegion {
   rgiId: string;
   /** File name under public/glaciers/. */
   file: string;
-  /** Lon/lat bbox the outlines were clipped to (for loading decisions). */
+  /** Lon/lat bbox of the region (its velocity-mosaic extent; outlines lie inside). */
   bbox: { minLon: number; minLat: number; maxLon: number; maxLat: number };
 }
 
-/** Prepared glacier regions, bundled with the app. */
+/**
+ * Prepared glacier regions, bundled with the app: one file per RGI region of
+ * the ITS_LIVE catalog. `bbox` is the region's velocity-mosaic extent (from the
+ * COG headers, padded by 2 degrees and clamped to the mercator world), so it
+ * matches where the field selection can ask for the outlines. The app loads a
+ * region's file only when that region is selected (see glacierRegionsForSelection).
+ */
 export const GLACIER_REGIONS: readonly GlacierRegion[] = [
+  {
+    id: 'alaska',
+    name: 'Alaska',
+    rgiId: 'RGI01A',
+    file: 'alaska-glaciers.geojson',
+    bbox: { minLon: -173.6, minLat: 49.03, maxLon: -118.46, maxLat: 67.44 },
+  },
+  {
+    id: 'western-canada-and-us',
+    name: 'Western Canada & US',
+    rgiId: 'RGI02A',
+    file: 'western-canada-and-us-glaciers.geojson',
+    bbox: { minLon: -133.46, minLat: 42.88, maxLon: -112.06, maxLat: 57.27 },
+  },
+  {
+    id: 'arctic-canada-north',
+    name: 'Arctic Canada North',
+    rgiId: 'RGI03A',
+    file: 'arctic-canada-north-glaciers.geojson',
+    bbox: { minLon: -110.44, minLat: 70.4, maxLon: -50.59, maxLat: 85.05 },
+  },
+  {
+    id: 'arctic-canada-south',
+    name: 'Arctic Canada South',
+    rgiId: 'RGI04A',
+    file: 'arctic-canada-south-glaciers.geojson',
+    bbox: { minLon: -92, minLat: 59.26, maxLon: -56.57, maxLat: 78.43 },
+  },
   {
     id: 'greenland',
     name: 'Greenland',
     rgiId: 'RGI05A',
     file: 'greenland-glaciers.geojson',
-    bbox: { minLon: -74, minLat: 59, maxLon: -10, maxLat: 84 },
+    bbox: { minLon: -96.4, minLat: 56.33, maxLon: 13.31, maxLat: 85.05 },
+  },
+  {
+    id: 'iceland',
+    name: 'Iceland',
+    rgiId: 'RGI06A',
+    file: 'iceland-glaciers.geojson',
+    bbox: { minLon: -28.57, minLat: 60.03, maxLon: -8.71, maxLat: 70.31 },
+  },
+  {
+    id: 'svalbard-and-jan-mayen',
+    name: 'Svalbard & Jan Mayen',
+    rgiId: 'RGI07A',
+    file: 'svalbard-and-jan-mayen-glaciers.geojson',
+    bbox: { minLon: 1.37, minLat: 73.98, maxLon: 38.25, maxLat: 83.5 },
+  },
+  {
+    id: 'scandinavia',
+    name: 'Scandinavia',
+    rgiId: 'RGI08A',
+    file: 'scandinavia-glaciers.geojson',
+    bbox: { minLon: -6.18, minLat: 56.63, maxLon: 32.46, maxLat: 73.46 },
+  },
+  {
+    id: 'russian-arctic',
+    name: 'Russian Arctic',
+    rgiId: 'RGI09A',
+    file: 'russian-arctic-glaciers.geojson',
+    bbox: { minLon: 21.2, minLat: 66.46, maxLon: 117.34, maxLat: 85.05 },
+  },
+  {
+    id: 'north-asia',
+    name: 'North Asia',
+    rgiId: 'RGI10A',
+    file: 'north-asia-glaciers.geojson',
+    bbox: { minLon: 82.05, minLat: 43.78, maxLon: 97.28, maxLat: 54.58 },
+  },
+  {
+    id: 'central-europe',
+    name: 'Central Europe',
+    rgiId: 'RGI11A',
+    file: 'central-europe-glaciers.geojson',
+    bbox: { minLon: 2.98, minLat: 41.21, maxLon: 17.2, maxLat: 50.01 },
+  },
+  {
+    id: 'caucasus-and-middle-east',
+    name: 'Caucasus & Middle East',
+    rgiId: 'RGI12A',
+    file: 'caucasus-and-middle-east-glaciers.geojson',
+    bbox: { minLon: 36.82, minLat: 39.4, maxLon: 49.51, maxLat: 46.41 },
+  },
+  {
+    id: 'central-asia',
+    name: 'Central Asia',
+    rgiId: 'RGI14A',
+    file: 'central-asia-glaciers.geojson',
+    bbox: { minLon: 60.82, minLat: 21.05, maxLon: 110.16, maxLat: 49.27 },
+  },
+  {
+    id: 'south-asia-west',
+    name: 'South Asia West',
+    rgiId: 'RGI17A',
+    file: 'south-asia-west-glaciers.geojson',
+    bbox: { minLon: -77, minLat: -58.46, maxLon: -63.22, maxLat: -38.4 },
+  },
+  {
+    id: 'south-asia-east',
+    name: 'South Asia East',
+    rgiId: 'RGI18A',
+    file: 'south-asia-east-glaciers.geojson',
+    bbox: { minLon: 164.1, minLat: -48.14, maxLon: 175.59, maxLat: -39.46 },
+  },
+  {
+    id: 'low-latitudes',
+    name: 'Low Latitudes',
+    rgiId: 'RGI19A',
+    file: 'low-latitudes-glaciers.geojson',
+    bbox: { minLon: -180, minLat: -85.05, maxLon: 180, maxLat: -54.41 },
   },
 ];
 

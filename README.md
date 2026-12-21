@@ -154,22 +154,44 @@ Layers section of the panel and persisted per layer in localStorage
 - **Land outline** (default on): the 110m countries, bundled as TopoJSON.
 - **Graticule** (default off): meridians every 30 degrees only. Parallels read
   as rings around the pole on a globe, which is the artifact this avoids.
-- **Glacier outlines + names** (default off): prepared GLIMS outlines for
-  Greenland (see below), drawn as thin lines with at most 20 name labels in a
-  MapLibre symbol layer.
+- **Glacier outlines + names** (default off): prepared GLIMS outlines for all
+  ITS_LIVE regions (see below), drawn as thin lines with at most 20 name labels
+  per region in a MapLibre symbol layer.
 
 Glacier data is prepared offline by `scripts/prepare-glaciers.ts` and committed;
-the app only loads the prepared file. The script reads the GLIMS inventory from
-Google Earth Engine (a service account key at `GEE_KEY_FILE` or
-`/srv/hermes/.config/gee/service-account.json`; the NSIDC RGI download needs an
-Earthdata token and is not used), keeps features of at least 5 km², simplifies
-rings with Douglas-Peucker at a 1.5 km tolerance, drops rings below 0.5 km²,
-rounds coordinates to 4 decimals and writes minified GeoJSON. The committed
-Greenland file is **933,800 bytes (0.93 MB)** for 3,154 outlines and 20 labels,
-well under the 3 MB budget. Labels prefer real inventory names (largest first)
-over ids, and skip placeholder names and the ice-sheet remainder. Regions are
-declared in `GLACIER_REGIONS`, so another RGI region is one entry plus a script
-run.
+the app only loads the prepared file of each selected region. The script reads
+the GLIMS inventory from Google Earth Engine (a service account key at
+`GEE_KEY_FILE` or `/srv/hermes/.config/gee/service-account.json`; the NSIDC RGI
+download needs an Earthdata token and is not used), keeps features of at least
+5 km², simplifies rings with Douglas-Peucker at a 1.5 km tolerance, drops rings
+below 0.5 km², rounds coordinates to 4 decimals and writes minified GeoJSON.
+Labels prefer real inventory names (largest first) over ids, and skip
+placeholder names and the ice-sheet remainder. `npx tsx scripts/prepare-glaciers.ts
+--all` prepares every region declared in `GLACIER_REGIONS` (one file per RGI
+region of the catalog):
+
+| Region | File | Outlines | Bytes |
+| --- | --- | ---: | ---: |
+| RGI01A Alaska | `alaska-glaciers.geojson` | 2,557 | 899,173 |
+| RGI02A Western Canada & US | `western-canada-and-us-glaciers.geojson` | 405 | 105,234 |
+| RGI03A Arctic Canada North | `arctic-canada-north-glaciers.geojson` | 3,133 | 926,784 |
+| RGI04A Arctic Canada South | `arctic-canada-south-glaciers.geojson` | 2,058 | 543,164 |
+| RGI05A Greenland | `greenland-glaciers.geojson` | 3,154 | 933,800 |
+| RGI06A Iceland | `iceland-glaciers.geojson` | 90 | 25,481 |
+| RGI07A Svalbard & Jan Mayen | `svalbard-and-jan-mayen-glaciers.geojson` | 479 | 142,812 |
+| RGI08A Scandinavia | `scandinavia-glaciers.geojson` | 34 | 8,521 |
+| RGI09A Russian Arctic | `russian-arctic-glaciers.geojson` | 1,099 | 317,250 |
+| RGI10A North Asia | `north-asia-glaciers.geojson` | 32 | 8,144 |
+| RGI11A Central Europe | `central-europe-glaciers.geojson` | 459 | 116,019 |
+| RGI12A Caucasus & Middle East | `caucasus-and-middle-east-glaciers.geojson` | 255 | 64,699 |
+| RGI14A Central Asia | `central-asia-glaciers.geojson` | 1,162 | 314,643 |
+| RGI17A South Asia West | `south-asia-west-glaciers.geojson` | 2,644 | 777,969 |
+| RGI18A South Asia East | `south-asia-east-glaciers.geojson` | 122 | 32,369 |
+| RGI19A Low Latitudes | `low-latitudes-glaciers.geojson` | 2,137 | 633,972 |
+| **Total** | | **19,820** | **5,850,034 (5.85 MB)** |
+
+Every file is well under the 3 MB per-region budget, and only the files of the
+selected regions are downloaded (the app shows at most two field regions).
 
 Glacier name labels are a symbol layer with bundled SDF glyphs
 (`public/glyphs/Glacier/0-255.pbf`, ASCII plus Latin-1, generated once with

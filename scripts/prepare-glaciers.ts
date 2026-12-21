@@ -2,8 +2,9 @@
  * Prepare the committed glacier outline GeoJSON from GLIMS (via Google Earth
  * Engine's public `GLIMS/current` table).
  *
- * Output: public/glaciers/greenland-glaciers.geojson (read by
- * src/map/glaciers.ts at runtime). The app never talks to GEE.
+ * Output: one file per region under public/glaciers/ (declared in
+ * GLACIER_REGIONS, read lazily by src/map/glaciers.ts at runtime). The app
+ * never talks to GEE.
  *
  * What it does per region:
  *   1. page through `assets.listFeatures` for the region bbox, filtered to
@@ -22,7 +23,10 @@
  * /srv/hermes/.config/gee/service-account.json). The key is read, never
  * printed, and never written to the output.
  *
- * Usage: npx tsx scripts/prepare-glaciers.ts [--region greenland]
+ * Usage: npx tsx scripts/prepare-glaciers.ts [--region <id> ...] [--all]
+ *
+ *   --all            prepare every region in GLACIER_REGIONS
+ *   --region <id>    prepare one region (repeatable); default: greenland
  */
 
 import { createSign } from 'node:crypto';
@@ -38,8 +42,19 @@ import type { GlacierFeature, GlacierRegion } from '../src/map/glaciers';
 
 /** Public GLIMS asset (Earth Engine). */
 const GLIMS_ASSET = 'projects/earthengine-public/assets/GLIMS/current';
-/** GTN-G first-order region code per RGI region id (RGI05A -> 5 = Greenland). */
-const GTNG_REGION: Record<string, number> = { RGI05A: 5 };
+/**
+ * GTN-G first-order region code of an RGI region id: GLIMS stores glaciers
+ * under `gtng_o1reg`, and the RGI id carries the same first-order number
+ * (RGI05A -> 5 = Greenland, RGI17A -> 17). Checked against the real mosaic
+ * extents: every region's bbox contains features of its own code.
+ */
+function gtngRegion(rgiId: string): number {
+  const code = Number(rgiId.slice(3, 5));
+  if (!Number.isInteger(code) || code < 1 || code > 19) {
+    throw new Error(`no GTN-G region code for ${rgiId}`);
+  }
+  return code;
+}
 /** Minimum glacier area kept, km^2. Smaller glaciers are below one screen pixel. */
 const MIN_AREA_KM2 = 5;
 /** Douglas-Peucker tolerance in km (the task's 1-2 km simplification). */
@@ -113,8 +128,7 @@ async function geeAccessToken(keyFile: string): Promise<string> {
 
 /** Page through every GLIMS feature inside the region bbox. */
 async function fetchGlims(region: GlacierRegion, token: string): Promise<RawFeature[]> {
-  const gtng = GTNG_REGION[region.rgiId];
-  if (gtng === undefined) throw new Error(`no GTN-G region code known for ${region.rgiId}`);
+  const gtng = gtngRegion(region.rgiId);
   const { minLon, minLat, maxLon, maxLat } = region.bbox;
   const geometry = JSON.stringify({
     type: 'Polygon',
@@ -307,13 +321,11 @@ function usableName(name: string | undefined): string | null {
   return trimmed;
 }
 
-async function prepareRegion(regionId: string): Promise<void> {
+async function prepareRegion(regionId: string, token: string): Promise<{ bytes: number; outlines: number }> {
   const region = GLACIER_REGIONS.find((r) => r.id === regionId);
   if (!region) throw new Error(`unknown glacier region ${regionId}`);
-  const keyFile = process.env.GEE_KEY_FILE ?? '/srv/hermes/.config/gee/service-account.json';
   console.log(`Preparing ${region.name} (${region.rgiId}) from GLIMS`);
 
-  const token = await geeAccessToken(keyFile);
   const raw = await fetchGlims(region, token);
   console.log(`Fetched ${raw.length} raw features (area >= ${MIN_AREA_KM2} km^2)`);
 
@@ -350,14 +362,43 @@ async function prepareRegion(regionId: string): Promise<void> {
     `Wrote ${outPath}: ${features.length} outlines, ${labelled.length} labels, ` +
       `${(bytes / 1e6).toFixed(2)} MB (${bytes} bytes, budget ${(GLACIER_FILE_BUDGET_BYTES / 1e6).toFixed(0)} MB)`,
   );
+  return { bytes, outlines: features.length };
 }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const at = args.indexOf('--region');
-  const regionId = at >= 0 ? args[at + 1] : 'greenland';
-  if (!regionId) throw new Error('--region needs a value');
-  await prepareRegion(regionId);
+  const regionIds: string[] = [];
+  let all = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--all') all = true;
+    else if (args[i] === '--region') {
+      const id = args[++i];
+      if (!id) throw new Error('--region needs a value');
+      regionIds.push(id);
+    } else throw new Error(`unknown argument ${args[i]}`);
+  }
+  if (all && regionIds.length) throw new Error('use --all or --region, not both');
+  const toPrepare = all ? GLACIER_REGIONS.map((r) => r.id) : regionIds.length ? regionIds : ['greenland'];
+
+  const keyFile = process.env.GEE_KEY_FILE ?? '/srv/hermes/.config/gee/service-account.json';
+  // One token for every region: a run of --all is 16 regions.
+  const token = await geeAccessToken(keyFile);
+  const results: { id: string; bytes: number; outlines: number }[] = [];
+  for (const id of toPrepare) {
+    const { bytes, outlines } = await prepareRegion(id, token);
+    results.push({ id, bytes, outlines });
+  }
+
+  console.log('\nRegion sizes:');
+  let total = 0;
+  for (const r of results) {
+    total += r.bytes;
+    const region = GLACIER_REGIONS.find((g) => g.id === r.id)!;
+    console.log(
+      `  ${region.rgiId} ${region.name}: ${(r.bytes / 1e6).toFixed(2)} MB (${r.bytes} bytes, ${r.outlines} outlines)`,
+    );
+  }
+  console.log(`  total: ${(total / 1e6).toFixed(2)} MB (${total} bytes)`);
 }
 
 main().catch((err) => {
