@@ -290,6 +290,66 @@ SwiftShader, not visually diffed.
   share the end colors.
 - Region extents are derived from each COG's geotransform and CRS corners; they
   are bounding boxes, so a viewport inside the box may still fall on NoData.
+- **A ring of concentric arcs is still visible around the South Pole** on the
+  Antarctic view. It has not been removed; see "Polar ring investigation"
+  below for what was ruled out. Treat it as a known visual limitation.
+- Antarctica is catalogued as `RGI19A`, whose catalogue entry is named
+  "Low Latitudes" and centred in South America; the per-region extent from the
+  COG headers is what actually selects it, but the label is misleading.
+- The Antarctic region's lon/lat extent is clamped to -85.05 deg latitude
+  (`MERCATOR_MAX_LAT` in `src/data/itslive/regions.ts`), even though the mosaic
+  reaches the pole. The clamp belongs to bbox normalization; it makes the
+  viewport test under-state the region's polar coverage.
+- `MAX_REGIONS = 2` lets two regions load, but the simulation binds a single
+  set of field uniforms and draws only `loaded[0]` (`primary`), so the second
+  region is fetched and built for nothing.
+
+## Polar ring investigation
+
+The Antarctic view draws a ring of concentric arcs around the pole. It is
+**not** a projection bug in the usual sense, and it is **not removed** by any
+of the changes below. What was measured, in order:
+
+1. **Not the antimeridian or the ring closure.** Antarctica's outline in the
+   bundled 110m TopoJSON is a single ring with one 180 -> -180 jump; after the
+   antimeridian split the drawn ring has 653 points, no segment spanning more
+   than 180 deg, and stays 477-2956 km from the pole (median 1892 km) with no
+   chord through the interior.
+2. **Not a latitude clamp in the LUT.** A clamp to +-85.051 folded everything
+   poleward onto one ring; it is now +-89.999 (`79f47ed`).
+3. **The offshore drift band is real data.** Far from the coast the mosaic is
+   valid out to ~7000 km and tangential-dominant (circling the pole) at low
+   speed, while near the continent it is 93% radial. It is sea-ice/iceberg
+   drift drawn faithfully. It was clipped with a committed land + ice-shelf
+   mask (`9ff56ff`, `src/map/land-mask.ts`, `public/land-mask.geojson`); that
+   removes the drift, not the ring.
+4. **The metric itself was wrong at first.** Counting "lit" pixels with a
+   threshold of 60 counted the whole viewport, since the map background
+   `#0a1420` sums to 62. With a threshold above the background **and the DOM UI
+   hidden**, only trails remain, and they concentrate in a band peaking at
+   550-750 px from the pole (peak/mean ~4.2).
+5. **The ring follows the field window's rim.** Live particles span 603-2447 km
+   from the pole, i.e. the inscribed disk of the square field window, and the
+   interior within ~250 px has no trails because the Antarctic interior is
+   genuine NoData.
+
+Attempts that did **not** move the peak:
+
+| Change | peak/mean (trail-only) |
+| --- | --- |
+| deployed `84bff4a` | 4.27 |
+| edge fade 3% -> 25% (`b05cf2b`) | ~1.9 with the old viewport metric; no change with the corrected one |
+| quadratic fade instead of smoothstep | ~1.9 (old metric) |
+| density-weighted spawn (`9673f33`) | 4.27 (no measurable change; reverted) |
+| fade by local data support (`9adabe8`) | 4.20 |
+
+The honest conclusion: every render-side parameter tried (fade width, fade
+curve, spawn weighting, support-based fade) leaves the radial concentration
+essentially unchanged, so the visible ring tracks the shape of the valid-data
+region and the circular outline of the coast in a polar projection, rather
+than a single tunable artifact. Removing it would need a different framing
+(e.g. not showing the whole continent at once), not another shader constant.
+
 
 ## Verification notes
 
