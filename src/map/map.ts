@@ -473,13 +473,16 @@ async function addGlacierLayers(map: import('maplibre-gl').Map): Promise<void> {
       type: 'line',
       source: sourceId,
       paint: {
-        'line-color': '#bfe3ff',
-        'line-width': 0.7,
-        'line-opacity': 0.75,
+        // Dim and hairline: at overview zooms thousands of outlines would
+        // otherwise merge into white noise over the particle field.
+        'line-color': '#8fc3e8',
+        'line-width': 0.4,
+        'line-opacity': 0.35,
       },
     });
     // Only features with a label property get text; the rest render nothing
     // (the text field is empty for them, so they never take a label slot).
+    // Labels fade in as you zoom so they declutter the wide views.
     map.addLayer({
       id: `glaciers-${region.id}-labels`,
       type: 'symbol',
@@ -487,15 +490,17 @@ async function addGlacierLayers(map: import('maplibre-gl').Map): Promise<void> {
       layout: {
         'text-field': ['get', 'label'],
         'text-font': [GLACIER_LABEL_FONT],
-        'text-size': 11,
+        'text-size': ['interpolate', ['linear'], ['zoom'], 3, 9, 6, 12],
         'text-allow-overlap': false,
         'text-ignore-placement': false,
-        'text-padding': 2,
+        'text-padding': 6,
+        'text-max-width': 8,
       },
       paint: {
         'text-color': '#d7ecff',
         'text-halo-color': '#0b1520',
         'text-halo-width': 1.2,
+        'text-opacity': ['interpolate', ['linear'], ['zoom'], 2, 0, 3.5, 1],
       },
     });
   }
