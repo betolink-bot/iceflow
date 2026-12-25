@@ -34,23 +34,26 @@ export const DEFAULT_SPEED_CAP = 1000;
 export const SPEED_FLOORS = [10, 25, 50, 100, 200, 500] as const;
 
 /**
- * Blue -> cyan -> green -> yellow -> orange -> magenta, log-spaced.
+ * Nord progression: deep frost blue (nord10) -> cyan-frost (nord8/nord7) ->
+ * aurora green (nord14) -> yellow (nord13) -> orange (nord12) -> red (nord11),
+ * log-spaced.
  *
  * The green stop starts at t = 0.2 and holds to t = 0.6 (a plateau), so
- * mid-range ice renders green: slow ice is blue/teal, fast ice yellow/orange,
- * and the geometric middle of [floor, cap] (t = 0.5) is green as well. With
- * the defaults (25..1000 m/yr) the plateau covers ~52-229 m/yr, i.e. the
- * interior-sheet speeds the 25 m/yr floor newly admits sit in the green.
+ * mid-range ice renders green: slow ice is frost blue/cyan, fast ice yellow to
+ * orange/red, and the geometric middle of [floor, cap] (t = 0.5) is green as
+ * well. With the defaults (25..1000 m/yr) the plateau covers ~52-229 m/yr,
+ * i.e. the interior-sheet speeds the 25 m/yr floor newly admits sit in the
+ * green.
  */
 export const RAMP_STOPS: RampStop[] = [
-  { t: 0.0, color: [0.05, 0.08, 0.35] },
-  { t: 0.1, color: [0.0, 0.45, 0.85] },
-  { t: 0.18, color: [0.0, 0.8, 0.75] },
-  { t: 0.2, color: [0.35, 0.9, 0.25] },
-  { t: 0.6, color: [0.35, 0.9, 0.25] },
-  { t: 0.82, color: [1.0, 0.85, 0.1] },
-  { t: 0.93, color: [1.0, 0.45, 0.05] },
-  { t: 1.0, color: [0.95, 0.15, 0.5] },
+  { t: 0.0, color: [0.505882, 0.631373, 0.756863] },
+  { t: 0.1, color: [0.533333, 0.752941, 0.815686] },
+  { t: 0.18, color: [0.560784, 0.737255, 0.733333] },
+  { t: 0.2, color: [0.639216, 0.745098, 0.54902] },
+  { t: 0.6, color: [0.639216, 0.745098, 0.54902] },
+  { t: 0.82, color: [0.921569, 0.796078, 0.545098] },
+  { t: 0.93, color: [0.815686, 0.529412, 0.439216] },
+  { t: 1.0, color: [0.74902, 0.380392, 0.415686] },
 ];
 
 /** Map speed (m/yr) to normalized ramp position t in [0, 1], log scale. */

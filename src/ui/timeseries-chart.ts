@@ -64,25 +64,30 @@ export interface ChartTick {
 
 /**
  * Colour per satellite display name (see reader.satelliteName for the codes).
- * The first colours follow the ITS_LIVE viewer (mappin); Landsat 8 differs
- * from Landsat 4 there (both were blue), because a legend needs distinct hues.
+ * One hue family per satellite from the Nord aurora/frost tones; Landsat 8
+ * differs from Landsat 4 there (both were blue), because a legend needs
+ * distinct hues.
  */
 const SATELLITE_COLORS: Readonly<Record<string, string>> = {
-  'Sentinel 1': '#FE4A49',
-  'Sentinel 2': '#C47335',
-  'Landsat 4': '#2660A4',
-  'Landsat 5': '#A1C181',
-  'Landsat 7': '#55DDE0',
-  'Landsat 8': '#8F7AFF',
-  'Landsat 9': '#C60F7B',
+  'Sentinel 1': '#BF616A', // Nord11 red
+  'Sentinel 2': '#D08770', // Nord12 orange
+  'Landsat 4': '#81A1C1', // Nord10 frost blue
+  'Landsat 5': '#A3BE8C', // Nord14 aurora green
+  'Landsat 7': '#88C0D0', // Nord8 frost cyan
+  'Landsat 8': '#B48EAD', // Nord15 aurora purple
+  'Landsat 9': '#EBCB8B', // Nord13 aurora yellow
 };
 
-/** Extra hues for unknown codes ("code 3"), picked deterministically. */
-const EXTRA_COLORS = ['#E6A817', '#7BD389', '#D0A9F5', '#F28C8C', '#4E9F8C', '#B5B5B5'];
+/**
+ * Extra hues for unknown codes ("code 3"), picked deterministically. Nord
+ * frost/aurora tints (55% hue + 45% Nord6) keep them light and distinct on
+ * Nordic dark panels.
+ */
+const EXTRA_COLORS = ['#8FBCBB', '#B1C4D8', '#C4D4BB', '#CDBACD', '#D3A1A8', '#DDB6AB'];
 
 /** Colour for a satellite name; empty names use the accent colour. */
 export function satelliteColor(name: string): string {
-  if (!name) return '#58C4FF';
+  if (!name) return '#8FBCBB';
   const known = SATELLITE_COLORS[name];
   if (known) return known;
   // Stable hash so the same unknown code keeps its colour across re-renders.

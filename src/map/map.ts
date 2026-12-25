@@ -327,7 +327,7 @@ export async function createMap(
           {
             id: 'background',
             type: 'background',
-            paint: { 'background-color': '#0a1420' },
+            paint: { 'background-color': '#2E3440' },
           },
         ],
       },
@@ -450,13 +450,13 @@ async function addGlobeContext(
       source: 'land',
       // Low opacity: this fill only tints the land. It must not hide the GIBS
       // Blue Marble imagery underneath when that base layer is enabled.
-      paint: { 'fill-color': '#16242f', 'fill-opacity': 0.25 },
+      paint: { 'fill-color': '#353B49', 'fill-opacity': 0.25 },
     });
     map.addLayer({
       id: 'land-outline',
       type: 'line',
       source: 'land',
-      paint: { 'line-color': '#3d5a72', 'line-width': 0.6, 'line-opacity': 0.9 },
+      paint: { 'line-color': '#4C566A', 'line-width': 0.6, 'line-opacity': 0.9 },
     });
 
     // Meridians every 30 degrees (radial lines; no parallels: they read as
@@ -469,7 +469,7 @@ async function addGlobeContext(
       id: 'graticule',
       type: 'line',
       source: 'graticule',
-      paint: { 'line-color': '#274052', 'line-width': 0.5, 'line-opacity': 0.8 },
+      paint: { 'line-color': '#4C566A', 'line-width': 0.5, 'line-opacity': 0.35 },
     });
 
   } catch (err) {
@@ -599,7 +599,7 @@ async function addGlacierRegionLayers(
     paint: {
       // Dim and hairline: at overview zooms thousands of outlines would
       // otherwise merge into white noise over the particle field.
-      'line-color': '#8fc3e8',
+      'line-color': '#88C0D0',
       'line-width': 0.4,
       'line-opacity': 0.35,
     },
@@ -621,8 +621,8 @@ async function addGlacierRegionLayers(
       'text-max-width': 8,
     },
     paint: {
-      'text-color': '#d7ecff',
-      'text-halo-color': '#0b1520',
+      'text-color': '#ECEFF4',
+      'text-halo-color': '#2E3440',
       'text-halo-width': 1.2,
       'text-opacity': ['interpolate', ['linear'], ['zoom'], 2, 0, 3.5, 1],
     },

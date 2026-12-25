@@ -115,14 +115,14 @@ float speedToT(float speed) {
 // Color ramp; stops must match RAMP_STOPS in src/color-ramp.ts.
 vec3 rampColor(float t) {
   t = clamp(t, 0.0, 1.0);
-  vec3 c0 = vec3(0.05, 0.08, 0.35);
-  vec3 c1 = vec3(0.0, 0.45, 0.85);
-  vec3 c2 = vec3(0.0, 0.8, 0.75);
-  vec3 c3 = vec3(0.35, 0.9, 0.25);
-  vec3 c4 = vec3(0.35, 0.9, 0.25);
-  vec3 c5 = vec3(1.0, 0.85, 0.1);
-  vec3 c6 = vec3(1.0, 0.45, 0.05);
-  vec3 c7 = vec3(0.95, 0.15, 0.5);
+  vec3 c0 = vec3(0.505882, 0.631373, 0.756863);
+  vec3 c1 = vec3(0.533333, 0.752941, 0.815686);
+  vec3 c2 = vec3(0.560784, 0.737255, 0.733333);
+  vec3 c3 = vec3(0.639216, 0.745098, 0.54902);
+  vec3 c4 = vec3(0.639216, 0.745098, 0.54902);
+  vec3 c5 = vec3(0.921569, 0.796078, 0.545098);
+  vec3 c6 = vec3(0.815686, 0.529412, 0.439216);
+  vec3 c7 = vec3(0.74902, 0.380392, 0.415686);
   if (t < 0.1) return mix(c0, c1, t / 0.1);
   if (t < 0.18) return mix(c1, c2, (t - 0.1) / 0.08);
   if (t < 0.2) return mix(c2, c3, (t - 0.18) / 0.02);

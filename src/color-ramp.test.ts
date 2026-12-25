@@ -73,24 +73,25 @@ describe('rampColor', () => {
   });
 
   it('maps typical ice (200-350 m/yr) to green', () => {
-    // The middle of [floor, cap] on the log scale is the green stop...
+    // The middle of [floor, cap] on the log scale is the Nord14 green stop...
     const mid = rampColor(0.5);
-    expect(mid[1]).toBeGreaterThan(0.8); // strong green
-    expect(mid[0]).toBeLessThan(0.5); // little red
-    expect(mid[2]).toBeLessThan(0.4); // little blue
+    expect(mid[0]).toBeCloseTo(163 / 255, 4); // Nord14 red
+    expect(mid[1]).toBeCloseTo(190 / 255, 4); // Nord14 green
+    expect(mid[2]).toBeCloseTo(140 / 255, 4); // Nord14 blue
     // ...and typical ice lands in the green neighbourhood. With the 25 m/yr
-    // floor and 1k cap, 200 m/yr sits inside the green plateau (t~0.56) and
-    // 350 m/yr is already fast ice (t~0.72, green shading to yellow), so the
-    // upper bound stops before the yellow stop at t=0.82 rather than forcing
-    // 350 into pure green.
-    for (const speed of [200, 350]) {
-      const t = speedToT(speed);
-      expect(t).toBeGreaterThan(0.2);
-      expect(t).toBeLessThan(0.82);
-      const c = rampColor(t);
-      expect(c[1]).toBeGreaterThan(c[0]);
-      expect(c[1]).toBeGreaterThan(c[2]);
-    }
+    // floor and 1k cap, 200 m/yr sits inside the green plateau (t~0.56);
+    // 350 m/yr (t~0.72) has started shading toward Nord13 yellow but keeps a
+    // strong green channel over blue.
+    const typical = rampColor(speedToT(200));
+    expect(typical[0]).toBeCloseTo(163 / 255, 4);
+    expect(typical[1]).toBeCloseTo(190 / 255, 4);
+    expect(typical[2]).toBeCloseTo(140 / 255, 4);
+    const t350 = speedToT(350);
+    expect(t350).toBeGreaterThan(0.2);
+    expect(t350).toBeLessThan(0.82);
+    const warming = rampColor(t350);
+    expect(warming[0]).toBeGreaterThan(typical[0]); // warming toward yellow
+    expect(warming[1]).toBeGreaterThan(warming[2]); // still green over blue
     // 500 m/yr still reads green-dominant (no blue excess).
     const fast = rampColor(speedToT(500));
     expect(fast[1]).toBeGreaterThan(fast[2]);

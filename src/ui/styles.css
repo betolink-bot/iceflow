@@ -1,41 +1,58 @@
-@import '@radix-ui/colors/slate-dark.css';
-@import '@radix-ui/colors/slate-dark-alpha.css';
-@import '@radix-ui/colors/cyan-dark.css';
-@import '@radix-ui/colors/cyan-dark-alpha.css';
-@import '@radix-ui/colors/red-dark.css';
-@import '@radix-ui/colors/orange-dark.css';
-
 :root {
   color-scheme: dark;
 
-  /* Semantic tokens, all derived from Radix Colors dark scales.
-   * Neutral = slate dark, accent = cyan dark, error = red, warning = orange. */
-  --surface-1: var(--slate-1);
-  --surface-2: var(--slate-2);
-  --surface-3: var(--slate-3);
-  --surface-4: var(--slate-4);
-  --border: var(--slate-6);
-  --border-subtle: var(--slate-5);
-  --text: var(--slate-12);
-  --muted: var(--slate-11);
-  --dim: var(--slate-10);
+  /* Nord palette (polar night, snow storm, frost, aurora). */
+  --nord0: #2E3440;
+  --nord1: #3B4252;
+  --nord2: #434C5E;
+  --nord3: #4C566A;
+  --nord4: #D8DEE9;
+  --nord5: #E5E9F0;
+  --nord6: #ECEFF4;
+  --nord7: #8FBCBB;
+  --nord8: #88C0D0;
+  --nord9: #5E81AC;
+  --nord10: #81A1C1;
+  --nord11: #BF616A;
+  --nord12: #D08770;
+  --nord13: #EBCB8B;
+  --nord14: #A3BE8C;
+  --nord15: #B48EAD;
 
-  --accent: var(--cyan-11);
-  --accent-solid: var(--cyan-9);
-  --accent-hover: var(--cyan-10);
-  --accent-border: var(--cyan-7);
-  --accent-soft: var(--cyan-a3);
-  --accent-soft-2: var(--cyan-a5);
-  --focus: var(--cyan-8);
-  --error: var(--red-11);
-  --warning: var(--orange-11);
+  /* Semantic tokens, all derived from Nord. Neutral = polar night/snow storm,
+   * accent = frost nord7 with nord8 hover, error = nord11, warning = nord13. */
+  --surface-1: var(--nord0);
+  --surface-2: var(--nord1);
+  --surface-3: var(--nord2);
+  --surface-4: var(--nord3);
+  --border: var(--nord3);
+  --border-subtle: color-mix(in srgb, var(--nord3) 60%, transparent);
+  --border-hover: var(--nord4);
+  --grid: color-mix(in srgb, var(--nord3) 80%, transparent);
+  --grid-minor: color-mix(in srgb, var(--nord3) 45%, transparent);
+  --tick-mark: color-mix(in srgb, var(--nord4) 60%, transparent);
+  --chart-raw: color-mix(in srgb, var(--nord4) 28%, transparent);
+  --chart-swatch-stroke: color-mix(in srgb, var(--nord4) 35%, transparent);
+  --text: var(--nord6);
+  --muted: var(--nord4);
+  --dim: var(--nord4);
+
+  --accent: var(--nord7);
+  --accent-solid: var(--nord7);
+  --accent-hover: var(--nord8);
+  --accent-border: var(--nord8);
+  --accent-soft: color-mix(in srgb, var(--nord8) 16%, transparent);
+  --accent-soft-2: color-mix(in srgb, var(--nord8) 32%, transparent);
+  --focus: var(--nord8);
+  --error: var(--nord11);
+  --warning: var(--nord13);
 
   /* Translucent surfaces over the globe. */
-  --panel-bg: color-mix(in srgb, var(--slate-2) 90%, transparent);
-  --panel-border: color-mix(in srgb, var(--slate-6) 85%, transparent);
-  --modal-bg: var(--slate-2);
-  --backdrop: color-mix(in srgb, var(--slate-1) 45%, transparent);
-  --shadow: color-mix(in srgb, var(--slate-1) 65%, transparent);
+  --panel-bg: color-mix(in srgb, var(--nord1) 90%, transparent);
+  --panel-border: color-mix(in srgb, var(--nord3) 85%, transparent);
+  --modal-bg: var(--nord1);
+  --backdrop: color-mix(in srgb, var(--nord0) 55%, transparent);
+  --shadow: color-mix(in srgb, var(--nord0) 65%, transparent);
 }
 
 html,
@@ -204,7 +221,7 @@ body {
 }
 
 .controls select:hover {
-  border-color: var(--slate-7);
+  border-color: var(--border-hover);
 }
 
 .controls select option {
@@ -458,7 +475,7 @@ body {
   overflow: auto;
   padding: 12px 16px;
   background: var(--modal-bg);
-  border: 1px solid var(--slate-6);
+  border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: 0 16px 48px var(--shadow), 0 0 0 9999px var(--backdrop);
   font-size: 12px;
@@ -609,16 +626,16 @@ body {
 }
 
 .chart-grid {
-  stroke: var(--slate-5);
+  stroke: var(--grid);
   stroke-width: 1;
 }
 
 .chart-grid-minor {
-  stroke: var(--slate-4);
+  stroke: var(--grid-minor);
 }
 
 .chart-tick-mark {
-  stroke: var(--slate-7);
+  stroke: var(--tick-mark);
 }
 
 .chart-tick {
@@ -649,7 +666,7 @@ body {
 /* Raw observations: faint under the aggregate. */
 .chart-raw-line {
   fill: none;
-  stroke: var(--slate-a7);
+  stroke: var(--chart-raw);
   stroke-width: 0.6;
   stroke-linejoin: round;
 }
@@ -679,7 +696,7 @@ body {
 }
 
 .chart-legend-swatch {
-  stroke: var(--slate-a5);
+  stroke: var(--chart-swatch-stroke);
   stroke-width: 0.5;
 }
 

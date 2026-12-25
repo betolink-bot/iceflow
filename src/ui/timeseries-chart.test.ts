@@ -104,7 +104,7 @@ describe('satelliteColor', () => {
 
   it('is stable for unknown codes and falls back to the accent for empty', () => {
     expect(satelliteColor('code 3')).toBe(satelliteColor('code 3'));
-    expect(satelliteColor('')).toBe('#58C4FF');
+    expect(satelliteColor('')).toBe('#8FBCBB');
   });
 });
 
