@@ -573,6 +573,56 @@ test('map click opens the time-series modal with a chart', async ({ page }) => {
   await page.locator('.timeseries-window').selectOption('5');
   await expect(page.locator('.chart-rolling-points')).toHaveCount(1);
 
+  // Parity: a legend entry toggles its satellite's points out of the DOM,
+  // while the entry itself stays (dimmed) so it can be switched back on.
+  const firstLegend = page.locator('.chart-legend-item').first();
+  const satellite = await firstLegend.getAttribute('data-satellite');
+  expect(satellite).toBeTruthy();
+  const satellitePoints = page.locator(`.chart-point[data-satellite="${satellite}"]`);
+  expect(await satellitePoints.count()).toBeGreaterThan(0);
+  await firstLegend.click();
+  await expect(satellitePoints).toHaveCount(0);
+  const hiddenLegend = page.locator(`.chart-legend-item[data-satellite="${satellite}"]`);
+  await expect(hiddenLegend).toHaveAttribute('data-hidden', 'true');
+  await expect(hiddenLegend).toHaveAttribute('aria-pressed', 'false');
+  await hiddenLegend.focus();
+  await page.keyboard.press('Enter');
+  await expect(satellitePoints.first()).toBeVisible();
+
+  // Parity: switching to annual composite lazily fetches the composite; assert
+  // the fitted sinusoid points render, or log + skip-assert if the store fails.
+  await page.locator('.timeseries-view').selectOption('annual');
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const el = document.querySelector('.timeseries-modal');
+          if (el?.querySelector('.chart-fitted-point')) return 'fitted';
+          if (el?.querySelector('.timeseries-composite-error')) return 'error';
+          return 'loading';
+        }),
+      { timeout: 120_000, intervals: [500, 1000, 2000] },
+    )
+    .not.toBe('loading');
+  const annualOutcome = await page.evaluate(() => {
+    const el = document.querySelector('.timeseries-modal');
+    if (el?.querySelector('.chart-fitted-point')) return 'fitted';
+    if (el?.querySelector('.timeseries-composite-error')) return 'error';
+    return 'loading';
+  });
+  if (annualOutcome === 'fitted') {
+    console.log('annual composite fetch succeeded: fitted sinusoid points rendered');
+    expect(await page.locator('.chart-fitted-point').count()).toBeGreaterThan(0);
+    expect(await page.locator('.chart-annual-point').count()).toBeGreaterThan(0);
+    await expect(page.locator('.chart-fitted-point').first()).toBeVisible();
+  } else {
+    const reason = await page.locator('.timeseries-composite-error').textContent();
+    console.log(`annual composite fetch failed; skipping fitted-point assertion: ${reason}`);
+    expect((reason ?? '').length).toBeGreaterThan(0);
+    // The modal stays on the default chart rather than breaking.
+    await expect(page.locator('.timeseries-chart')).toBeVisible();
+  }
+
   // v8: the modal fits a 1280x800 viewport and adds no page scrollbar.
   const modalBox = (await modal.boundingBox())!;
   expect(modalBox.x).toBeGreaterThanOrEqual(0);

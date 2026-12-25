@@ -11,6 +11,11 @@
  * observations is shown (mappin does the same); the others stay in the
  * "cube URL" line as alternatives.
  *
+ * The chart has two views: the default observations view (with satellite
+ * legend toggles and rolling median) and a lazily fetched annual-composite
+ * view (fitted seasonal sinusoid + annual velocity points). Satellite
+ * visibility is per-session component state, never persisted.
+ *
  * Clicking the map while the modal is open UPDATES it in place (same as
  * clicking a new point in the ITS_LIVE viewer): the modal is non-modal for the
  * map (no overlay blocking it) and the marker moves with the click. Escape and
@@ -25,6 +30,8 @@ import type { CubeMatch } from '../data/timeseries/lookup';
 import { readTimeseries } from '../data/timeseries/reader';
 import type { Timeseries } from '../data/timeseries/reader';
 import { isTimeseriesError } from '../data/timeseries/reader';
+import { buildAnnualSeries, getCompositeData } from '../data/timeseries/composite';
+import type { CompositeData } from '../data/timeseries/composite';
 import { timeseriesToCsv } from '../data/timeseries/csv';
 import { createTimeseriesChart } from './timeseries-chart';
 
@@ -47,6 +54,8 @@ export interface TimeseriesModal {
   isOpen(): boolean;
   destroy(): void;
 }
+
+type ViewMode = 'default' | 'annual';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -106,6 +115,8 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
   let point: { lon: number; lat: number } | null = null;
   /** Request counter: a slow read for an older click must not overwrite. */
   let requestId = 0;
+  /** Separate counter for the lazy annual-composite fetch. */
+  let compositeRequestId = 0;
   let chartDestroy: (() => void) | null = null;
 
   const title = el('h2', { class: 'timeseries-title' });
@@ -132,16 +143,28 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
   title.id = 'timeseries-heading';
   root.append(element);
 
-  /** Latest successful read, for the CSV download. */
+  /** Latest successful read, for the CSV download and chart re-renders. */
   let latest: Timeseries | null = null;
+  let currentOthers: CubeMatch[] = [];
   /** Rolling-median window for the chart (1 = off). */
   let rollingWindow = 1;
-  /** Live chart host + its teardown (re-created when the window changes). */
+  /** Current chart view; errors stay on the previous view. */
+  let viewMode: ViewMode = 'default';
+  /** Per-session satellite visibility (component state only). */
+  let hiddenSatellites = new Set<string>();
+  /** Cached composite for the current cube (lazy). */
+  let composite: CompositeData | null = null;
+  let compositeError: string | null = null;
+  /** Live chart host + its teardown. */
   let chartHost: HTMLElement | null = null;
 
-  const setBody = (...children: (Node | string)[]) => {
+  const clearChart = () => {
     chartDestroy?.();
     chartDestroy = null;
+  };
+
+  const setBody = (...children: (Node | string)[]) => {
+    clearChart();
     body.replaceChildren(...children);
   };
 
@@ -152,6 +175,12 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
 
   const showError = (message: string, detail?: string) => {
     latest = null;
+    currentOthers = [];
+    composite = null;
+    compositeError = null;
+    compositeRequestId++;
+    viewMode = 'default';
+    hiddenSatellites = new Set();
     chartHost = null;
     footer.replaceChildren();
     downloadBtn.disabled = true;
@@ -163,17 +192,58 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
     );
   };
 
-  const showTimeseries = (ts: Timeseries, others: CubeMatch[]) => {
-    latest = ts;
+  const loadComposite = async (ts: Timeseries) => {
+    const id = ++compositeRequestId;
+    const clicked = point;
+    if (!clicked) return;
+    loading('Loading annual composite data...');
+    try {
+      const data = await getCompositeData(ts.url, clicked);
+      if (id !== compositeRequestId || latest !== ts) return;
+      composite = data;
+      compositeError = null;
+      viewMode = 'annual';
+      renderBody();
+    } catch (err) {
+      if (id !== compositeRequestId || latest !== ts) return;
+      const message = err instanceof Error ? err.message : String(err);
+      compositeError = `Annual composite unavailable: ${message}`;
+      viewMode = 'default';
+      renderBody();
+    }
+  };
+
+  const renderBody = (focusSatellite?: string) => {
+    const ts = latest;
+    if (!ts) return;
     const s = summarize(ts);
     chartHost = el('div', { class: 'timeseries-chart-host' });
-    const renderChart = () => {
-      chartDestroy?.();
-      const chart = createTimeseriesChart(ts.observations, { rollingWindow });
+
+    const renderChart = (focusName?: string) => {
+      if (!chartHost) return;
+      clearChart();
+      const annualSeries =
+        viewMode === 'annual' && composite ? buildAnnualSeries(composite) : undefined;
+      const chart = createTimeseriesChart(ts.observations, {
+        rollingWindow,
+        hiddenSatellites: [...hiddenSatellites],
+        onToggleSatellite: (name) => {
+          if (hiddenSatellites.has(name)) hiddenSatellites.delete(name);
+          else hiddenSatellites.add(name);
+          renderChart(name);
+        },
+        view: viewMode,
+        annualSeries,
+      });
       chartDestroy = chart.destroy;
-      chartHost!.replaceChildren(chart.element);
+      chartHost.replaceChildren(chart.element);
+      if (focusName) {
+        const item = [...chartHost.querySelectorAll('.chart-legend-item')].find(
+          (node) => node.getAttribute('data-satellite') === focusName,
+        ) as SVGElement | undefined;
+        item?.focus();
+      }
     };
-    renderChart();
 
     // Rolling-median window selector: re-renders just the chart.
     const windowSelect = el('select', { class: 'timeseries-window', 'aria-label': 'Rolling median window' });
@@ -191,11 +261,42 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
       renderChart();
     });
 
+    // Default / annual-composite view selector (annual fetch is lazy).
+    const viewSelect = el('select', { class: 'timeseries-view', 'aria-label': 'Chart view' });
+    for (const [value, label] of [
+      ['default', 'Default'],
+      ['annual', 'Annual composite'],
+    ] as const) {
+      const option = el('option', { value }, [label]);
+      if (value === viewMode) option.selected = true;
+      viewSelect.append(option);
+    }
+    viewSelect.addEventListener('change', () => {
+      const requested = viewSelect.value as ViewMode;
+      if (requested === 'default') {
+        viewMode = 'default';
+        compositeError = null;
+        renderBody();
+        return;
+      }
+      if (composite) {
+        viewMode = 'annual';
+        compositeError = null;
+        renderBody();
+        return;
+      }
+      void loadComposite(ts);
+    });
+
     setBody(
       chartHost,
       el('div', { class: 'timeseries-chart-options' }, [
         el('label', {}, ['Rolling median: ', windowSelect]),
+        el('label', {}, ['View: ', viewSelect]),
       ]),
+      ...(compositeError
+        ? [el('div', { class: 'timeseries-composite-error', role: 'status' }, [compositeError])]
+        : []),
       el('dl', { class: 'timeseries-summary' }, [
         el('div', {}, [el('dt', {}, ['Observations']), el('dd', {}, [String(s.count)])]),
         el('div', {}, [el('dt', {}, ['Min']), el('dd', {}, [`${s.min.toFixed(1)} m/yr`])]),
@@ -207,17 +308,30 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
         `Cube: ${ts.url}`,
         el('br'),
         `Cell: x=${ts.cell.x.toFixed(1)} m, y=${ts.cell.y.toFixed(1)} m (EPSG:${ts.epsg}, index ${ts.cell.xIndex}, ${ts.cell.yIndex})`,
-        ...(others.length
-          ? [el('br'), `Overlapping cubes at this point: ${others.length} (showing the one with most observations)`]
+        ...(currentOthers.length
+          ? [el('br'), `Overlapping cubes at this point: ${currentOthers.length} (showing the one with most observations)`]
           : []),
       ]),
     );
+    renderChart(focusSatellite);
+  };
+
+  const showTimeseries = (ts: Timeseries, others: CubeMatch[]) => {
+    latest = ts;
+    currentOthers = others;
+    viewMode = 'default';
+    hiddenSatellites = new Set();
+    composite = null;
+    compositeError = null;
+    compositeRequestId++;
     footer.replaceChildren(downloadBtn);
     downloadBtn.disabled = ts.observations.length === 0;
+    renderBody();
   };
 
   const run = async (p: { lon: number; lat: number }) => {
     const id = ++requestId;
+    compositeRequestId++;
     loading('Looking up the time-series cube...');
     const matches = findCubes(p.lon, p.lat);
     if (matches.length === 0) {
@@ -276,13 +390,18 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
   const close = () => {
     open = false;
     requestId++; // cancel any in-flight read
+    compositeRequestId++; // and any in-flight composite fetch
     element.hidden = true;
     element.classList.remove('visible');
     onMarker?.(null);
-    chartDestroy?.();
-    chartDestroy = null;
+    clearChart();
     chartHost = null;
     latest = null;
+    currentOthers = [];
+    composite = null;
+    compositeError = null;
+    viewMode = 'default';
+    hiddenSatellites = new Set();
     body.replaceChildren();
     footer.replaceChildren();
   };
@@ -317,7 +436,7 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
     isOpen: () => open,
     destroy: () => {
       document.removeEventListener('keydown', onKey);
-      chartDestroy?.();
+      clearChart();
       element.remove();
     },
   };

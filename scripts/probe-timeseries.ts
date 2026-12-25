@@ -14,6 +14,7 @@
 
 import { findCubes } from '../src/data/timeseries/lookup';
 import { isTimeseriesError, readTimeseries, TimeseriesError } from '../src/data/timeseries/reader';
+import { buildAnnualSeries, getCompositeData } from '../src/data/timeseries/composite';
 import { summarize } from '../src/ui/timeseries-modal';
 
 const DEFAULT_LAT = 69.2;
@@ -101,6 +102,40 @@ async function main(): Promise<void> {
         .map(([name, n]) => `${name} ${n}`)
         .join(', ')}`,
     );
+
+    // Annual composite for the same cube / clicked point (real S3 fetch).
+    const composite = await getCompositeData(ts.url, { lon, lat });
+    const vMin = composite.v.length ? Math.min(...composite.v) : NaN;
+    const vMax = composite.v.length ? Math.max(...composite.v) : NaN;
+    const amp = Number.isFinite(composite.vAmp) ? composite.vAmp.toFixed(2) : 'fill (32767)';
+    const phase = Number.isFinite(composite.vPhase) ? composite.vPhase.toFixed(2) : 'fill (32767)';
+    console.log(`composite URL: ${composite.url}`);
+    console.log(
+      `composite cell: x=${composite.cell.x} m, y=${composite.cell.y} m (index ${composite.cell.xIndex}, ${composite.cell.yIndex})`,
+    );
+    console.log(`composite annual observations: ${composite.v.length} valid`);
+    console.log(
+      `composite time range: ${composite.time[0]?.toISOString().slice(0, 10) ?? '-'} to ${composite.time[composite.time.length - 1]?.toISOString().slice(0, 10) ?? '-'}`,
+    );
+    console.log(
+      `composite v (m/yr) range: ${Number.isFinite(vMin) ? vMin.toFixed(2) : '-'} to ${Number.isFinite(vMax) ? vMax.toFixed(2) : '-'}`,
+    );
+    console.log(`composite v_amp: ${amp} m/yr; v_phase: ${phase} day-of-year (both scalar at the cell)`);
+    const annual = buildAnnualSeries(composite);
+    console.log(`composite fitted samples: ${annual.fittedV.length}; annual points: ${annual.annualV.length}`);
+    if (annual.fittedV.length) {
+      const first = annual.fittedDates
+        .slice(0, 5)
+        .map((d, i) => `${d.toISOString().slice(0, 10)}=${annual.fittedV[i]!.toFixed(2)}`);
+      console.log(`first fitted values (date=m/yr): ${first.join(', ')}`);
+    }
+    if (annual.annualV.length) {
+      const firstAnnual = annual.annualDates
+        .slice(0, 5)
+        .map((d, i) => `${d.toISOString().slice(0, 4)}=${annual.annualV[i]!.toFixed(2)}`);
+      console.log(`first annual values (year=m/yr): ${firstAnnual.join(', ')}`);
+    }
+
     console.log(`fetched: ${stats.requests} requests, ${(stats.bytes / 1024).toFixed(1)} KiB of response bodies`);
   } finally {
     restore();

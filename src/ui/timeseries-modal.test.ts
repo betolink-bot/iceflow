@@ -13,6 +13,7 @@ import type { Timeseries } from '../data/timeseries/reader';
 
 const findCubes = vi.fn();
 const readTimeseries = vi.fn();
+const getCompositeData = vi.fn();
 
 vi.mock('../data/timeseries/lookup', () => ({
   findCubes: (...args: unknown[]) => findCubes(...args),
@@ -23,6 +24,14 @@ vi.mock('../data/timeseries/reader', async (importOriginal) => {
   return {
     ...original,
     readTimeseries: (...args: unknown[]) => readTimeseries(...args),
+  };
+});
+
+vi.mock('../data/timeseries/composite', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../data/timeseries/composite')>();
+  return {
+    ...original,
+    getCompositeData: (...args: unknown[]) => getCompositeData(...args),
   };
 });
 
@@ -53,6 +62,7 @@ beforeEach(() => {
   document.body.append(root);
   findCubes.mockReset();
   readTimeseries.mockReset();
+  getCompositeData.mockReset();
 });
 
 afterEach(() => {
@@ -166,6 +176,105 @@ describe('createTimeseriesModal', () => {
     expect(rolling!.querySelectorAll('circle.chart-rolling-point').length).toBeGreaterThan(0);
     // The monthly median points are unchanged by the toggle.
     expect(modal.element.querySelector('.chart-monthly-point')).toBeTruthy();
+    modal.destroy();
+  });
+
+  it('toggles satellite points from the legend while keeping the dimmed entry', async () => {
+    findCubes.mockReturnValue([{ url: 'https://example.com/cube.zarr/', epsg: 3413, x: 120, y: 240 }]);
+    readTimeseries.mockResolvedValue(ts());
+    const modal = createTimeseriesModal({ root });
+    modal.open({ lon: -49.5, lat: 69.2 });
+    await flush();
+    await flush();
+
+    expect(modal.element.querySelectorAll('.chart-point[data-satellite="Landsat 8"]')).toHaveLength(1);
+    const item = modal.element.querySelector('.chart-legend-item[data-satellite="Landsat 8"]')!;
+    item.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(modal.element.querySelectorAll('.chart-point[data-satellite="Landsat 8"]')).toHaveLength(0);
+    // Other satellites stay, and the hidden legend entry remains with its colour.
+    expect(modal.element.querySelectorAll('.chart-point[data-satellite="Sentinel 2"]')).toHaveLength(1);
+    const hiddenItem = modal.element.querySelector('.chart-legend-item[data-satellite="Landsat 8"]')!;
+    expect(hiddenItem.getAttribute('data-hidden')).toBe('true');
+    expect(hiddenItem.getAttribute('aria-pressed')).toBe('false');
+    expect(hiddenItem.querySelector('.chart-legend-swatch')?.getAttribute('fill')).toBe('#B48EAD');
+
+    // Keyboard activation toggles it back on.
+    hiddenItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(modal.element.querySelectorAll('.chart-point[data-satellite="Landsat 8"]')).toHaveLength(1);
+    const shownItem = modal.element.querySelector('.chart-legend-item[data-satellite="Landsat 8"]')!;
+    expect(shownItem.getAttribute('data-hidden')).toBe('false');
+    modal.destroy();
+  });
+
+  it('lazily loads the annual composite and switches views on success', async () => {
+    findCubes.mockReturnValue([{ url: 'https://example.com/cube.zarr/', epsg: 3413, x: 120, y: 240 }]);
+    readTimeseries.mockResolvedValue(ts());
+    getCompositeData.mockResolvedValue({
+      url: 'https://example.com/composite.zarr',
+      v: [100, 200],
+      time: [new Date(Date.UTC(2020, 5, 1)), new Date(Date.UTC(2021, 5, 1))],
+      vAmp: 10,
+      vPhase: 100,
+      cell: { xIndex: 0, yIndex: 0, x: 0, y: 0 },
+    });
+    const modal = createTimeseriesModal({ root });
+    modal.open({ lon: -49.5, lat: 69.2 });
+    await flush();
+    await flush();
+    expect(getCompositeData).not.toHaveBeenCalled();
+
+    const select = modal.element.querySelector('.timeseries-view') as HTMLSelectElement;
+    select.value = 'annual';
+    select.dispatchEvent(new Event('change'));
+    expect(modal.element.querySelector('.timeseries-status.loading')).toBeTruthy();
+    expect(getCompositeData).toHaveBeenCalledWith('https://example.com/cube.zarr/', {
+      lon: -49.5,
+      lat: 69.2,
+    });
+    await flush();
+    await flush();
+
+    expect(modal.element.querySelector('.timeseries-status.loading')).toBeNull();
+    expect(modal.element.querySelectorAll('.chart-fitted-point').length).toBeGreaterThan(0);
+    expect(modal.element.querySelectorAll('.chart-annual-point')).toHaveLength(2);
+    expect(modal.element.querySelector('.chart-monthly-point')).toBeNull();
+    expect(modal.element.querySelectorAll('path, polyline')).toHaveLength(0);
+    expect((modal.element.querySelector('.timeseries-view') as HTMLSelectElement).value).toBe('annual');
+
+    // Switching back restores the default chart without refetching.
+    const back = modal.element.querySelector('.timeseries-view') as HTMLSelectElement;
+    back.value = 'default';
+    back.dispatchEvent(new Event('change'));
+    expect(modal.element.querySelector('.chart-monthly-point')).toBeTruthy();
+    expect(modal.element.querySelector('.chart-fitted-point')).toBeNull();
+    expect(getCompositeData).toHaveBeenCalledTimes(1);
+    modal.destroy();
+  });
+
+  it('shows a non-blocking error line and stays on the default view when the composite fails', async () => {
+    findCubes.mockReturnValue([{ url: 'https://example.com/cube.zarr/', epsg: 3413, x: 120, y: 240 }]);
+    readTimeseries.mockResolvedValue(ts());
+    getCompositeData.mockRejectedValue(new Error('HTTP 404 for composite'));
+    const modal = createTimeseriesModal({ root });
+    modal.open({ lon: -49.5, lat: 69.2 });
+    await flush();
+    await flush();
+
+    const select = modal.element.querySelector('.timeseries-view') as HTMLSelectElement;
+    select.value = 'annual';
+    select.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+
+    const error = modal.element.querySelector('.timeseries-composite-error');
+    expect(error?.textContent).toContain('Annual composite unavailable');
+    expect(error?.textContent).toContain('HTTP 404 for composite');
+    // The chart remains usable and the view stays default (not the error state).
+    expect(modal.element.querySelector('.timeseries-chart')).toBeTruthy();
+    expect(modal.element.querySelector('.chart-monthly-point')).toBeTruthy();
+    expect(modal.element.querySelector('.chart-fitted-point')).toBeNull();
+    expect((modal.element.querySelector('.timeseries-view') as HTMLSelectElement).value).toBe('default');
+    expect(modal.element.querySelector('.timeseries-status.error')).toBeNull();
     modal.destroy();
   });
 

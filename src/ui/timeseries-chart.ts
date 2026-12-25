@@ -1,16 +1,19 @@
 /**
- * Hand-rolled SVG line chart for a velocity time series: no chart library.
+ * Hand-rolled SVG chart for a velocity time series: no chart library.
  *
- * What it draws, back to front:
+ * Default view draws, back to front:
  *   - a light frame, log/linear speed gridlines and labelled ticks,
- *   - the monthly p25-p75 band (optional, cheap),
- *   - the raw observations as satellite-coloured markers whose
- *     radius/opacity grow with speed (points only, no connecting line, to
- *     match the mappin aesthetic),
- *   - the monthly median as denser `.chart-line` points,
+ *   - visible raw observations as satellite-coloured circles whose
+ *     radius/opacity grow with speed (points only, no connecting trace),
+ *   - the monthly median as denser points,
  *   - an optional centred rolling-median set of points,
- *   - a satellite colour legend (SVG, wraps into rows at the top),
+ *   - a satellite colour legend (SVG, wraps into rows at the top) whose
+ *     entries toggle their satellite on/off (keyboard accessible),
  *   - a hover tooltip: date + speed + satellite of the nearest observation.
+ *
+ * Annual-composite view draws the annual velocity points plus the fitted
+ * seasonal sinusoid as a dense set of small accent circles behind them (the
+ * no-line rule applies here as well).
  *
  * The speed axis is logarithmic when the valid speeds span at least
  * `LOG_SPAN_DECADES` decades (typical: 10 to 1000 m/yr), linear otherwise, so
@@ -19,8 +22,9 @@
  * Pure DOM/SVG: works in jsdom for tests, no canvas, no WebGL.
  */
 
-import { monthlyBand, monthlyMedian, rollingMedian } from '../data/timeseries/aggregate';
+import { monthlyMedian, rollingMedian } from '../data/timeseries/aggregate';
 import type { SpeedObservation } from '../data/timeseries/reader';
+import type { AnnualSeries } from '../data/timeseries/composite';
 
 export interface ChartMargin {
   top: number;
@@ -37,12 +41,18 @@ export interface ChartOptions {
   /** Span in decades above which the speed axis is logarithmic. */
   logSpanDecades?: number;
   /**
-   * Rolling-median window in observations drawn as an extra line.
+   * Rolling-median window in observations drawn as an extra set of points.
    * 1 (or less) disables it.
    */
   rollingWindow?: number;
-  /** Draw the monthly p25-p75 band (default true). */
-  showBand?: boolean;
+  /** Satellite names currently hidden by the legend toggles. */
+  hiddenSatellites?: readonly string[];
+  /** Called when a legend entry is clicked or activated with Enter/Space. */
+  onToggleSatellite?: (satellite: string) => void;
+  /** Chart view: raw observations or the annual composite view. */
+  view?: 'default' | 'annual';
+  /** Annual composite series used when `view` is 'annual'. */
+  annualSeries?: AnnualSeries;
 }
 
 const DEFAULTS = {
@@ -51,7 +61,6 @@ const DEFAULTS = {
   margin: { top: 10, right: 16, bottom: 36, left: 58 },
   logSpanDecades: 1.5,
   rollingWindow: 1,
-  showBand: true,
 };
 
 /** One y tick: its value and whether it gets a text label. */
@@ -96,6 +105,26 @@ export function satelliteColor(name: string): string {
   return EXTRA_COLORS[hash % EXTRA_COLORS.length]!;
 }
 
+// --- satellite filtering -------------------------------------------------------
+
+/** Distinct satellite names present in the observations, first-appearance order. */
+export function satellitesOf(observations: readonly SpeedObservation[]): string[] {
+  const out: string[] = [];
+  for (const o of observations) {
+    if (o.satellite && !out.includes(o.satellite)) out.push(o.satellite);
+  }
+  return out;
+}
+
+/** Observations whose satellite is not in the hidden set. */
+export function filterBySatellites<T extends { satellite?: string }>(
+  observations: readonly T[],
+  hidden: Iterable<string>,
+): T[] {
+  const hiddenSet = new Set(hidden);
+  return observations.filter((o) => !hiddenSet.has(o.satellite ?? ''));
+}
+
 // --- scales and ticks ----------------------------------------------------------
 
 /** Pick the y scale for a set of speeds (log when they span decades). */
@@ -103,7 +132,7 @@ export function chooseSpeedScale(
   speeds: readonly number[],
   logSpanDecades = DEFAULTS.logSpanDecades,
 ): 'log' | 'linear' {
-  const positive = speeds.filter((s) => s > 0);
+  const positive = speeds.filter((s) => s > 0 && Number.isFinite(s));
   if (positive.length === 0) return 'linear';
   const min = Math.min(...positive);
   const max = Math.max(...positive);
@@ -198,6 +227,14 @@ const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 /** Max raw markers drawn; above this the markers are evenly sampled. */
 const MAX_MARKERS = 2500;
 
+/** One hoverable point (raw observation or annual composite point). */
+interface HoverPoint {
+  date: Date;
+  speed: number;
+  satellite: string;
+  color: string;
+}
+
 /**
  * Render a chart element for the observations. Returns the SVG element (the
  * caller owns placement) and a `destroy` that removes the hover listeners.
@@ -212,14 +249,17 @@ export function createTimeseriesChart(
   const height = options.height ?? DEFAULTS.height;
   const margin = options.margin ?? DEFAULTS.margin;
   const rollingWindow = options.rollingWindow ?? DEFAULTS.rollingWindow;
-  const showBand = options.showBand ?? DEFAULTS.showBand;
+  const view = options.view ?? 'default';
+  const annual = options.annualSeries;
+  const hiddenSet = new Set(options.hiddenSatellites ?? []);
 
-  // Satellite legend: unique names in first-appearance order. Laid out first,
-  // because it pushes the plot area down.
-  const satellites: string[] = [];
-  for (const o of observations) {
-    if (o.satellite && !satellites.includes(o.satellite)) satellites.push(o.satellite);
-  }
+  // Default view only plots visible satellites; the legend still lists every
+  // satellite present (dimmed when hidden) so it can be switched back on.
+  const visibleObservations =
+    view === 'default' ? filterBySatellites(observations, hiddenSet) : [];
+  const satellites = view === 'default' ? satellitesOf(observations) : [];
+
+  // Legend layout first, because it pushes the plot area down.
   const legendItemWidth = (name: string) => 10 + 6 * name.length + 14;
   const legendRows: { name: string; color: string; x: number }[][] = [];
   if (satellites.length) {
@@ -252,13 +292,28 @@ export function createTimeseriesChart(
     'aria-label': 'Velocity time series',
   });
 
-  const times = observations.map((o) => o.date.getTime());
+  // Domain: visible observations (or all when everything is hidden) in the
+  // default view; annual + fitted points in the annual view.
+  const domainObservations =
+    view === 'default'
+      ? visibleObservations.length
+        ? visibleObservations
+        : observations
+      : [];
+  const domainDates: Date[] =
+    view === 'annual' && annual
+      ? [...annual.fittedDates, ...annual.annualDates]
+      : domainObservations.map((o) => o.date);
+  const times = domainDates.map((d) => d.getTime());
   const tMin = times.length ? Math.min(...times) : 0;
   const tMax = times.length ? Math.max(...times) : 1;
   const spanMs = Math.max(1, tMax - tMin);
-  const speeds = observations.map((o) => o.speed);
+  const speeds: number[] =
+    view === 'annual' && annual
+      ? [...annual.fittedV, ...annual.annualV].filter(Number.isFinite)
+      : domainObservations.map((o) => o.speed);
   const scale = chooseSpeedScale(speeds, options.logSpanDecades);
-  const positive = speeds.filter((s) => s > 0);
+  const positive = speeds.filter((s) => s > 0 && Number.isFinite(s));
   const sMin = positive.length ? Math.min(...positive) : 0;
   const sMax = positive.length ? Math.max(...positive) : 1;
 
@@ -338,7 +393,11 @@ export function createTimeseriesChart(
     ),
   );
 
-  if (observations.length === 0) {
+  const hasAnnualData = Boolean(
+    annual && (annual.annualV.length > 0 || annual.fittedV.length > 0),
+  );
+  const emptySeries = view === 'default' ? observations.length === 0 : !hasAnnualData;
+  if (emptySeries) {
     // X ticks (empty labels) keep the frame readable as an axis.
     const xCount = Math.min(6, Math.max(2, Math.floor(plotW / 110)));
     for (let i = 0; i < xCount; i++) {
@@ -357,80 +416,135 @@ export function createTimeseriesChart(
       svg(
         'text',
         { x: margin.left + plotW / 2, y: top + plotH / 2, class: 'chart-empty', 'text-anchor': 'middle' },
-        'No observations at this cell',
+        view === 'annual' ? 'No annual composite data' : 'No observations at this cell',
       ),
     );
     return { element, destroy: () => {} };
   }
 
-  // --- monthly aggregation ---------------------------------------------------
-  const monthly = monthlyMedian(observations);
-  const band = showBand ? monthlyBand(observations) : [];
-
-  // Band: p75 forward, p25 backward, closed.
-  if (band.length >= 2) {
-    const forward = band.map((b, i) => `${i === 0 ? 'M' : 'L'}${sx(b.date.getTime())},${sy(b.p75)}`);
-    const backward = [...band]
-      .reverse()
-      .map((b) => `L${sx(b.date.getTime())},${sy(b.p25)}`);
-    element.append(svg('path', { d: [...forward, ...backward, 'Z'].join(' '), class: 'chart-band' }));
-  }
-
-  // --- raw series ------------------------------------------------------------
-  // Points only, no connecting line: this matches the mappin aesthetic, where
-  // each observation is an independent dot. Markers are coloured by satellite
-  // and sized/opacified by speed, sampled above MAX_MARKERS so an 11k series
-  // stays a light DOM.
-  const step = Math.max(1, Math.ceil(observations.length / MAX_MARKERS));
-  const markers = svg('g', { class: 'chart-points' });
-  for (let i = 0; i < observations.length; i += step) {
-    const o = observations[i]!;
-    const t = speedT(o.speed);
-    markers.append(
-      svg('circle', {
-        cx: sx(o.date.getTime()),
-        cy: sy(o.speed),
-        r: (1.3 + 2.2 * t).toFixed(2),
-        'fill-opacity': (0.35 + 0.45 * t).toFixed(2),
-        fill: satelliteColor(o.satellite),
-        class: 'chart-point',
-        'data-satellite': o.satellite,
-      }),
-    );
-  }
-  element.append(markers);
-
-  // --- rolling median --------------------------------------------------------
-  // Drawn as points as well (never a line) so the chart keeps the mappin look.
-  if (rollingWindow > 1) {
-    const rolling = rollingMedian(speeds, rollingWindow);
-    const rollingPoints = svg('g', { class: 'chart-rolling-points' });
-    for (let i = 0; i < observations.length; i += Math.max(1, Math.ceil(observations.length / 240))) {
-      rollingPoints.append(
+  // --- data points -----------------------------------------------------------
+  if (view === 'annual' && annual) {
+    // Fitted sinusoid first (behind), as dense small accent circles.
+    const fitted = svg('g', { class: 'chart-fitted-points' });
+    for (let i = 0; i < annual.fittedDates.length; i++) {
+      const value = annual.fittedV[i];
+      if (value === undefined || !Number.isFinite(value)) continue;
+      const date = annual.fittedDates[i]!;
+      fitted.append(
         svg('circle', {
-          cx: sx(observations[i]!.date.getTime()),
-          cy: sy(rolling[i]!),
-          r: 2.6,
-          class: 'chart-rolling-point',
+          cx: sx(date.getTime()),
+          cy: sy(value),
+          r: 1.8,
+          class: 'chart-fitted-point',
         }),
       );
     }
-    element.append(rollingPoints);
-  }
+    element.append(fitted);
 
-  // --- monthly median --------------------------------------------------------
-  const monthlyPoints = svg('g', { class: 'chart-monthly-points' });
-  for (const p of monthly) {
-    monthlyPoints.append(
-      svg('circle', {
-        cx: sx(p.date.getTime()),
-        cy: sy(p.value),
-        r: 2.2,
-        class: 'chart-line chart-monthly-point',
-      }),
+    // Annual velocity points on top, larger and faded by age for a distinct
+    // marker from the raw satellite observations.
+    const annualPoints = svg('g', { class: 'chart-annual-points' });
+    const annualTimes = annual.annualDates.map((d) => d.getTime());
+    const aMin = annualTimes.length ? Math.min(...annualTimes) : 0;
+    const aMax = annualTimes.length ? Math.max(...annualTimes) : 1;
+    const aRange = aMax - aMin || 1;
+    for (let i = 0; i < annual.annualDates.length; i++) {
+      const value = annual.annualV[i];
+      if (value === undefined || !Number.isFinite(value)) continue;
+      const date = annual.annualDates[i]!;
+      const opacity = 0.45 + 0.55 * ((date.getTime() - aMin) / aRange);
+      annualPoints.append(
+        svg('circle', {
+          cx: sx(date.getTime()),
+          cy: sy(value),
+          r: 4.5,
+          'fill-opacity': opacity.toFixed(2),
+          class: 'chart-annual-point',
+          'data-annual': date.getUTCFullYear(),
+        }),
+      );
+    }
+    element.append(annualPoints);
+  } else if (visibleObservations.length > 0) {
+    // --- monthly aggregation (visible satellites only) ----------------------
+    const monthly = monthlyMedian(visibleObservations);
+
+    // --- raw series ---------------------------------------------------------
+    // Points only, no connecting trace: each observation is an independent
+    // dot coloured by satellite and sized/opacified by speed, sampled above
+    // MAX_MARKERS so an 11k series stays a light DOM.
+    const step = Math.max(1, Math.ceil(visibleObservations.length / MAX_MARKERS));
+    const markers = svg('g', { class: 'chart-points' });
+    for (let i = 0; i < visibleObservations.length; i += step) {
+      const o = visibleObservations[i]!;
+      const t = speedT(o.speed);
+      markers.append(
+        svg('circle', {
+          cx: sx(o.date.getTime()),
+          cy: sy(o.speed),
+          r: (1.3 + 2.2 * t).toFixed(2),
+          'fill-opacity': (0.35 + 0.45 * t).toFixed(2),
+          fill: satelliteColor(o.satellite),
+          class: 'chart-point',
+          'data-satellite': o.satellite,
+        }),
+      );
+    }
+    element.append(markers);
+
+    // --- rolling median ----------------------------------------------------
+    // Drawn as points as well (never a trace) so the chart keeps the look.
+    if (rollingWindow > 1) {
+      const rolling = rollingMedian(
+        visibleObservations.map((o) => o.speed),
+        rollingWindow,
+      );
+      const rollingPoints = svg('g', { class: 'chart-rolling-points' });
+      for (
+        let i = 0;
+        i < visibleObservations.length;
+        i += Math.max(1, Math.ceil(visibleObservations.length / 240))
+      ) {
+        rollingPoints.append(
+          svg('circle', {
+            cx: sx(visibleObservations[i]!.date.getTime()),
+            cy: sy(rolling[i]!),
+            r: 2.6,
+            class: 'chart-rolling-point',
+          }),
+        );
+      }
+      element.append(rollingPoints);
+    }
+
+    // --- monthly median ----------------------------------------------------
+    const monthlyPoints = svg('g', { class: 'chart-monthly-points' });
+    for (const p of monthly) {
+      monthlyPoints.append(
+        svg('circle', {
+          cx: sx(p.date.getTime()),
+          cy: sy(p.value),
+          r: 2.2,
+          class: 'chart-monthly-point',
+        }),
+      );
+    }
+    element.append(monthlyPoints);
+  } else {
+    // All satellites are hidden: keep the frame and legend, show a hint.
+    element.append(
+      svg(
+        'text',
+        {
+          x: margin.left + plotW / 2,
+          y: top + plotH / 2,
+          class: 'chart-empty',
+          'text-anchor': 'middle',
+        },
+        'All satellites hidden',
+      ),
     );
   }
-  element.append(monthlyPoints);
 
   // --- x ticks ---------------------------------------------------------------
   const xCount = Math.min(6, Math.max(2, Math.floor(plotW / 110)));
@@ -449,20 +563,37 @@ export function createTimeseriesChart(
     );
   }
 
-  // --- satellite legend ------------------------------------------------------
+  // --- satellite legend (toggles) --------------------------------------------
   if (legendRows.length) {
     const legend = svg('g', { class: 'satellite-legend' });
     legendRows.forEach((row, rowIndex) => {
       for (const item of row) {
+        const hidden = hiddenSet.has(item.name);
         const g = svg('g', {
           class: 'chart-legend-item',
           'data-satellite': item.name,
+          'data-hidden': hidden ? 'true' : 'false',
+          role: 'button',
+          tabindex: 0,
+          focusable: 'true',
+          'aria-pressed': hidden ? 'false' : 'true',
+          'aria-label': `${hidden ? 'Show' : 'Hide'} ${item.name}`,
           transform: `translate(${margin.left + item.x}, ${margin.top + rowIndex * 14})`,
         });
         g.append(
           svg('rect', { x: 0, y: 1, width: 8, height: 8, rx: 2, fill: item.color, class: 'chart-legend-swatch' }),
           svg('text', { x: 12, y: 9, class: 'chart-legend-label' }, item.name),
         );
+        const activate = (event: Event) => {
+          if (event.type === 'keydown') {
+            const key = (event as KeyboardEvent).key;
+            if (key !== 'Enter' && key !== ' ') return;
+          }
+          event.preventDefault();
+          options.onToggleSatellite?.(item.name);
+        };
+        g.addEventListener('click', activate);
+        g.addEventListener('keydown', activate);
         legend.append(g);
       }
     });
@@ -470,6 +601,20 @@ export function createTimeseriesChart(
   }
 
   // --- hover -----------------------------------------------------------------
+  const hoverPoints: HoverPoint[] =
+    view === 'annual' && annual
+      ? annual.annualDates.flatMap((date, i) => {
+          const speed = annual.annualV[i];
+          if (speed === undefined || !Number.isFinite(speed)) return [];
+          return [{ date, speed, satellite: 'Annual composite', color: '#8FBCBB' }];
+        })
+      : visibleObservations.map((o) => ({
+          date: o.date,
+          speed: o.speed,
+          satellite: o.satellite,
+          color: satelliteColor(o.satellite),
+        }));
+
   const tooltip = svg('g', { class: 'chart-tooltip', visibility: 'hidden' });
   const tooltipBg = svg('rect', { rx: 4, class: 'chart-tooltip-bg' });
   const tooltipText = svg('text', { class: 'chart-tooltip-text' });
@@ -478,6 +623,7 @@ export function createTimeseriesChart(
   element.append(cursor, tooltip);
 
   const onMove = (event: MouseEvent) => {
+    if (hoverPoints.length === 0) return;
     const rect = element.getBoundingClientRect();
     // Map client px -> viewBox units (the SVG scales with CSS). jsdom has no
     // layout (rect is 0), so there 1 client px is treated as 1 viewBox unit.
@@ -485,14 +631,14 @@ export function createTimeseriesChart(
     const t = tMin + ((vx - margin.left) / plotW) * spanMs;
     let best = 0;
     let bestDist = Infinity;
-    for (let i = 0; i < observations.length; i++) {
-      const d = Math.abs(observations[i]!.date.getTime() - t);
+    for (let i = 0; i < hoverPoints.length; i++) {
+      const d = Math.abs(hoverPoints[i]!.date.getTime() - t);
       if (d < bestDist) {
         bestDist = d;
         best = i;
       }
     }
-    const o = observations[best]!;
+    const o = hoverPoints[best]!;
     const px = sx(o.date.getTime());
     const py = sy(o.speed);
     const label = `${tooltipDate(o.date)}  ${o.speed.toFixed(1)} m/yr${o.satellite ? `  ${o.satellite}` : ''}`;
@@ -509,7 +655,7 @@ export function createTimeseriesChart(
     tooltip.setAttribute('visibility', 'visible');
     cursor.setAttribute('cx', String(px));
     cursor.setAttribute('cy', String(py));
-    cursor.setAttribute('fill', satelliteColor(o.satellite));
+    cursor.setAttribute('fill', o.color);
     cursor.setAttribute('visibility', 'visible');
   };
   const onLeave = () => {

@@ -333,7 +333,9 @@ body {
 .collapse-toggle:focus-visible,
 .timeseries-close:focus-visible,
 .timeseries-download:focus-visible,
-.timeseries-window:focus-visible {
+.timeseries-window:focus-visible,
+.timeseries-view:focus-visible,
+.chart-legend-item:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -649,40 +651,10 @@ body {
   font-size: 10px;
 }
 
-/* Primary stroke: the monthly median. */
-.chart-line {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 2;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-}
-
+/* Data marks are points only: no stroked or filled connecting traces. */
 .chart-monthly-point {
   fill: var(--accent);
   stroke: none;
-}
-
-/* Raw observations: faint under the aggregate. */
-.chart-raw-line {
-  fill: none;
-  stroke: var(--chart-raw);
-  stroke-width: 0.6;
-  stroke-linejoin: round;
-}
-
-.chart-band {
-  fill: var(--accent-soft);
-  stroke: none;
-}
-
-.chart-rolling-line {
-  fill: none;
-  stroke: var(--warning);
-  stroke-width: 1.4;
-  stroke-dasharray: 4 3;
-  stroke-linejoin: round;
-  opacity: 0.9;
 }
 
 .chart-rolling-point {
@@ -693,6 +665,36 @@ body {
 
 .chart-point {
   stroke: none;
+}
+
+/* Annual composite view: dense accent fitted sinusoid points behind larger
+ * annual velocity points. */
+.chart-fitted-point {
+  fill: var(--accent);
+  stroke: none;
+  opacity: 0.85;
+}
+
+.chart-annual-point {
+  fill: var(--text);
+  stroke: none;
+}
+
+.chart-legend-item {
+  cursor: pointer;
+}
+
+.chart-legend-item[data-hidden='true'] {
+  opacity: 0.35;
+}
+
+.chart-legend-item:hover .chart-legend-label {
+  fill: var(--text);
+}
+
+.chart-legend-item:focus-visible .chart-legend-swatch {
+  stroke: var(--focus);
+  stroke-width: 1.5;
 }
 
 .chart-legend-swatch {
@@ -706,18 +708,29 @@ body {
 }
 
 .timeseries-chart-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
   margin-top: 6px;
   color: var(--muted);
   font-size: 11px;
 }
 
-.timeseries-window {
+.timeseries-window,
+.timeseries-view {
   background: var(--surface-3);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 4px;
   font-size: 11px;
   padding: 1px 4px;
+}
+
+.timeseries-composite-error {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--error);
+  overflow-wrap: anywhere;
 }
 
 .chart-empty {
