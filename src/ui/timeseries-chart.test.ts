@@ -135,7 +135,7 @@ describe('satellite filtering', () => {
 });
 
 describe('createTimeseriesChart', () => {
-  it('renders the frame, monthly median points and satellite-coloured points', () => {
+  it('renders the default view with one point colour and no satellite legend', () => {
     const { element, destroy } = createTimeseriesChart(obs([10, 100, 50, 300]));
     expect(element.tagName.toLowerCase()).toBe('svg');
     expect(element.querySelector('.chart-frame')).toBeTruthy();
@@ -146,9 +146,22 @@ describe('createTimeseriesChart', () => {
     const fills = new Set(
       [...element.querySelectorAll('.chart-point')].map((p) => p.getAttribute('fill')),
     );
-    expect(fills.size).toBe(3); // one per satellite
+    expect(fills.size).toBe(1); // single colour in the default view
+    expect([...fills][0]).toBe('var(--chart-point)');
+    expect(element.querySelector('.satellite-legend')).toBeNull();
     expect(element.querySelectorAll('.chart-grid').length).toBeGreaterThan(0);
     destroy();
+  });
+
+  it('colours points per satellite and shows the legend in satellites view', () => {
+    const { element } = createTimeseriesChart(obs([10, 100, 50, 300]), {
+      view: 'satellite',
+    });
+    const points = [...element.querySelectorAll('.chart-point')];
+    expect(points.length).toBe(4);
+    const fills = new Set(points.map((p) => p.getAttribute('fill')));
+    expect(fills.size).toBe(3); // one per satellite
+    expect(element.querySelector('.satellite-legend')).toBeTruthy();
   });
 
   it('draws a labelled minor grid for a log speed range', () => {
@@ -190,7 +203,7 @@ describe('createTimeseriesChart', () => {
   });
 
   it('builds a legend with one entry per satellite and a speed-scaled marker', () => {
-    const { element } = createTimeseriesChart(obs([10, 100]));
+    const { element } = createTimeseriesChart(obs([10, 100]), { view: 'satellite' });
     const items = [...element.querySelectorAll('.chart-legend-item')];
     expect(items.map((i) => i.getAttribute('data-satellite'))).toEqual(['Landsat 8', 'Sentinel 2']);
     const points = [...element.querySelectorAll('.chart-point')];
@@ -200,6 +213,7 @@ describe('createTimeseriesChart', () => {
 
   it('hides points for hidden satellites while keeping every legend entry dimmed', () => {
     const { element } = createTimeseriesChart(obs([10, 100, 50, 300]), {
+      view: 'satellite',
       hiddenSatellites: ['Landsat 8'],
     });
     expect(element.querySelectorAll('.chart-point[data-satellite="Landsat 8"]')).toHaveLength(0);
@@ -217,6 +231,7 @@ describe('createTimeseriesChart', () => {
   it('wires the legend toggle to click and keyboard activation', () => {
     const toggled: string[] = [];
     const { element } = createTimeseriesChart(obs([10, 100]), {
+      view: 'satellite',
       onToggleSatellite: (name) => toggled.push(name),
     });
     const item = element.querySelector('.chart-legend-item[data-satellite="Landsat 8"]')!;
@@ -245,6 +260,24 @@ describe('createTimeseriesChart', () => {
     const fitted = element.querySelector('.chart-fitted-points')!;
     const annual = element.querySelector('.chart-annual-points')!;
     expect(fitted.compareDocumentPosition(annual) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(element.querySelector('.satellite-legend')).toBeNull();
+  });
+
+  it('draws raw observations as a faded single-colour backdrop in annual view', () => {
+    const { element } = createTimeseriesChart(obs([10, 100, 50, 300]), {
+      view: 'annual',
+      annualSeries: {
+        annualDates: [new Date(Date.UTC(2020, 6, 1)), new Date(Date.UTC(2021, 6, 1))],
+        annualV: [100, 200],
+        fittedDates: [new Date(Date.UTC(2020, 0, 1)), new Date(Date.UTC(2020, 6, 1))],
+        fittedV: [80, 110],
+      },
+    });
+    const backdrop = [...element.querySelectorAll('.chart-backdrop-point')];
+    expect(backdrop.length).toBe(4);
+    expect(new Set(backdrop.map((p) => p.getAttribute('fill'))).size).toBe(1);
+    expect(backdrop[0]!.getAttribute('fill')).toBe('var(--chart-point)');
+    expect(backdrop[0]!.getAttribute('fill-opacity')).toBe('0.25');
     expect(element.querySelector('.satellite-legend')).toBeNull();
   });
 

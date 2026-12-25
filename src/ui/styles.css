@@ -32,6 +32,8 @@
   --grid-minor: color-mix(in srgb, var(--nord3) 45%, transparent);
   --tick-mark: color-mix(in srgb, var(--nord4) 60%, transparent);
   --chart-raw: color-mix(in srgb, var(--nord4) 28%, transparent);
+  /* Single-colour raw observations (default view and annual backdrop). */
+  --chart-point: var(--nord4);
   --chart-swatch-stroke: color-mix(in srgb, var(--nord4) 35%, transparent);
   --text: var(--nord6);
   --muted: var(--nord4);

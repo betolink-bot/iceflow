@@ -529,8 +529,9 @@ test('narrow viewport: panel starts collapsed and the app still renders', async 
  * is read from public S3 through zarrita in the page, so the wait is generous.
  * This is the only end-to-end exercise of the Zarr path in a browser.
  *
- * v8 also checks the polished layout: the satellite legend is rendered and
- * the modal fits a 1280x800 laptop viewport without a page scrollbar.
+ * v8 also checks the polished layout: the default view is single-colour with
+ * no legend, satellites view restores the legend, and the modal fits a
+ * 1280x800 laptop viewport without a page scrollbar.
  */
 test('map click opens the time-series modal with a chart', async ({ page }) => {
   const pageErrors: string[] = [];
@@ -564,14 +565,27 @@ test('map click opens the time-series modal with a chart', async ({ page }) => {
   await expect(page.locator('.timeseries-summary')).toBeVisible();
   await expect(page.locator('.timeseries-download')).toBeEnabled();
 
-  // v8: satellite legend, one entry per platform in the clicked column (the
-  // chart colours its points by satellite_img1 read from the same cube).
-  await expect(page.locator('.timeseries-chart .satellite-legend')).toBeVisible();
-  expect(await page.locator('.chart-legend-item').count()).toBeGreaterThan(0);
+  // Default view: one colour for all raw observations and no satellite legend.
+  await expect(page.locator('.timeseries-chart .chart-point').first()).toBeVisible();
+  await expect(page.locator('.timeseries-chart .satellite-legend')).toHaveCount(0);
+  const defaultFills = await page
+    .locator('.timeseries-chart .chart-point')
+    .evaluateAll((nodes) => [...new Set(nodes.map((n) => getComputedStyle(n).fill))]);
+  expect(defaultFills).toHaveLength(1);
+
   // v8: the rolling-median control re-renders the chart in place.
   await expect(page.locator('.chart-rolling-points')).toHaveCount(0);
   await page.locator('.timeseries-window').selectOption('5');
   await expect(page.locator('.chart-rolling-points')).toHaveCount(1);
+
+  // Satellites view: per-satellite colours and the legend with toggles.
+  await page.locator('.timeseries-view').selectOption('satellite');
+  await expect(page.locator('.timeseries-chart .satellite-legend')).toBeVisible();
+  expect(await page.locator('.chart-legend-item').count()).toBeGreaterThan(0);
+  const satelliteFills = await page
+    .locator('.timeseries-chart .chart-point')
+    .evaluateAll((nodes) => [...new Set(nodes.map((n) => getComputedStyle(n).fill))]);
+  expect(satelliteFills.length).toBeGreaterThanOrEqual(2);
 
   // Parity: a legend entry toggles its satellite's points out of the DOM,
   // while the entry itself stays (dimmed) so it can be switched back on.
@@ -614,6 +628,10 @@ test('map click opens the time-series modal with a chart', async ({ page }) => {
     console.log('annual composite fetch succeeded: fitted sinusoid points rendered');
     expect(await page.locator('.chart-fitted-point').count()).toBeGreaterThan(0);
     expect(await page.locator('.chart-annual-point').count()).toBeGreaterThan(0);
+    const backdropFills = await page
+      .locator('.timeseries-chart .chart-backdrop-point')
+      .evaluateAll((nodes) => [...new Set(nodes.map((n) => getComputedStyle(n).fill))]);
+    expect(backdropFills).toHaveLength(1);
     await expect(page.locator('.chart-fitted-point').first()).toBeVisible();
   } else {
     const reason = await page.locator('.timeseries-composite-error').textContent();

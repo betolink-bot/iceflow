@@ -11,10 +11,11 @@
  * observations is shown (mappin does the same); the others stay in the
  * "cube URL" line as alternatives.
  *
- * The chart has two views: the default observations view (with satellite
- * legend toggles and rolling median) and a lazily fetched annual-composite
- * view (fitted seasonal sinusoid + annual velocity points). Satellite
- * visibility is per-session component state, never persisted.
+ * The chart has three views: default single-colour observations (with rolling
+ * median), satellites (per-satellite colours, legend toggles and rolling
+ * median), and a lazily fetched annual-composite view (fitted seasonal
+ * sinusoid + annual velocity points). Satellite visibility is per-session
+ * component state, never persisted.
  *
  * Clicking the map while the modal is open UPDATES it in place (same as
  * clicking a new point in the ITS_LIVE viewer): the modal is non-modal for the
@@ -55,7 +56,7 @@ export interface TimeseriesModal {
   destroy(): void;
 }
 
-type ViewMode = 'default' | 'annual';
+type ViewMode = 'default' | 'satellite' | 'annual';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -261,10 +262,11 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
       renderChart();
     });
 
-    // Default / annual-composite view selector (annual fetch is lazy).
+    // Default / satellites / annual-composite view selector (annual fetch is lazy).
     const viewSelect = el('select', { class: 'timeseries-view', 'aria-label': 'Chart view' });
     for (const [value, label] of [
       ['default', 'Default'],
+      ['satellite', 'Satellites'],
       ['annual', 'Annual composite'],
     ] as const) {
       const option = el('option', { value }, [label]);
@@ -273,8 +275,8 @@ export function createTimeseriesModal(options: TimeseriesModalOptions): Timeseri
     }
     viewSelect.addEventListener('change', () => {
       const requested = viewSelect.value as ViewMode;
-      if (requested === 'default') {
-        viewMode = 'default';
+      if (requested === 'default' || requested === 'satellite') {
+        viewMode = requested;
         compositeError = null;
         renderBody();
         return;
